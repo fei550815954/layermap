@@ -1,5 +1,6 @@
 import {
   type CallExpression,
+  type Identifier,
   isCallExpression,
   isIdentifier,
   isNoSubstitutionTemplateLiteral,
@@ -21,13 +22,20 @@ const PATH = /^(?:[A-Z]+ +)?\/\S*$/u;
 
 const text = (node: Node | undefined) =>
   node && (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) ? node.text : undefined;
-/** Registration path arguments that code computes, by node, as MapPathFolder works them out. */
-export type MapComputedPaths = ReadonlyMap<Node, string>;
-const NONE: MapComputedPaths = new Map();
-const pathText = (node: Node | undefined, computed: MapComputedPaths = NONE) => {
-  const value = text(node) ?? (node && computed.get(node));
-  return value !== undefined && value.length <= 256 && PATH.test(value) ? value : undefined;
-};
+/**
+ * What code computes for a file's registrations, as MapPathFolder works it out, by node: the path
+ * arguments it builds from constants, and the prefix a router is mounted under elsewhere
+ * (app.use("/admin", adminRouter)), by the name a registration reaches the router through.
+ */
+export type MapComputedPaths = Readonly<{
+  registered: ReadonlyMap<Node, string>;
+  mounted: ReadonlyMap<Node, string>;
+}>;
+const NONE: MapComputedPaths = { registered: new Map(), mounted: new Map() };
+const routePath = (value: string | undefined) =>
+  value !== undefined && value.length <= 256 && PATH.test(value) ? value : undefined;
+const pathText = (node: Node | undefined, computed: MapComputedPaths = NONE) =>
+  routePath(text(node) ?? (node && computed.registered.get(node)));
 const isFunction = (node: Node) =>
   node.kind === SyntaxKind.ArrowFunction || node.kind === SyntaxKind.FunctionExpression;
 // Named declarations end a registration's reach: code in them runs when they are called.
@@ -105,23 +113,21 @@ export function mapWrittenHandlerRoute(
 
 type Registration = { label: string; method?: string };
 
-// What a call registers the argument at index under, if that argument follows its path.
-function routeOf(
+// The path a call registers what follows its argument at `at` under, the method it is named, and
+// the router it registers on: router.get("/users", list), or a route the router method before it
+// set up, router.route("/users").get(list) (at -1), but not fetch("/users").then(read).
+function registration(
   call: CallExpression,
-  index: number,
   computed: MapComputedPaths,
-): Registration | undefined {
+): { at: number; path: string; name?: string; receiver?: Node } | undefined {
   const callee = call.expression;
   const name = isPropertyAccessExpression(callee) ? callee.name.text : undefined;
-  let path: string | undefined;
-  let receiver: Node | undefined = isPropertyAccessExpression(callee)
-    ? callee.expression
-    : undefined;
-  const at = call.arguments.findIndex((argument) => pathText(argument, computed) !== undefined);
-  if (at >= 0) {
-    if (index <= at) return undefined;
-    path = pathText(call.arguments[at], computed);
-  } else if (
+  const receiver = isPropertyAccessExpression(callee) ? callee.expression : undefined;
+  for (const [at, argument] of call.arguments.entries()) {
+    const path = pathText(argument, computed);
+    if (path !== undefined) return { at, path, ...(name ? { name } : {}), receiver };
+  }
+  if (
     name &&
     httpMethod(name) &&
     receiver &&
@@ -129,41 +135,110 @@ function routeOf(
     isPropertyAccessExpression(receiver.expression) &&
     receiver.arguments.length === 1
   ) {
-    // A handler attached by method to a route the router method before it set up:
-    // router.route("/users").get(list), but not fetch("/users").then(read).
-    path = pathText(receiver.arguments[0], computed);
-    receiver = receiver.expression.expression;
+    const path = pathText(receiver.arguments[0], computed);
+    if (path !== undefined) return { at: -1, path, name, receiver: receiver.expression.expression };
   }
-  if (path === undefined) return undefined;
+  return undefined;
+}
+
+// What a call registers the argument at index under, if that argument follows its path.
+function routeOf(
+  call: CallExpression,
+  index: number,
+  computed: MapComputedPaths,
+): Registration | undefined {
+  const site = registration(call, computed);
+  if (!site || index <= site.at) return undefined;
+  let { path } = site;
   let method: string | undefined;
   const space = path.indexOf(" ");
   if (space > 0) [method, path] = [path.slice(0, space), path.slice(space).trimStart()];
-  method ??= name ? httpMethod(name) : undefined;
+  method ??= site.name ? httpMethod(site.name) : undefined;
   // "/" alone is a key as often as a route (keys.on("/", openSearch)): only a registration named
   // for an HTTP method makes it one.
   if (path === "/" && !method) return undefined;
-  const full = joinRoute(receiver ? routerPrefix(receiver, 0) : "", path);
+  const full = joinRoute(
+    site.receiver ? routerPrefix(site.receiver, computed.mounted, 0) : "",
+    path,
+  );
   const label = method ? `${method} ${full}` : full;
   return label.length <= 256 ? { label, ...(method ? { method } : {}) } : { label: path };
 }
 
-// The path a router expression adds to routes registered on it: the path literals of the method
-// calls that made it, as new Hono().basePath("/api") does, followed through const declarations.
-function routerPrefix(expression: Node, depth: number): string {
+/**
+ * The name a call registering a route reaches its router through, where the prefix the router is
+ * mounted under applies: adminRouter of adminRouter.post("/add-app", …), api of
+ * api.basePath("/v1").get("/users", …).
+ */
+export function mapRegistrationRouter(
+  call: CallExpression,
+  computed: MapComputedPaths,
+): Identifier | undefined {
+  const receiver = registration(call, computed)?.receiver;
+  return receiver && mapRouterName(receiver);
+}
+
+/** The name a router expression starts from, through the router methods called on it. */
+export function mapRouterName(expression: Node): Identifier | undefined {
+  let node = expression;
+  while (isCallExpression(node) && isPropertyAccessExpression(node.expression))
+    node = node.expression.expression;
+  return isIdentifier(node) ? node : undefined;
+}
+
+/**
+ * The path a router expression adds to routes registered on it: the path literals of the method
+ * calls that made it, as new Hono().basePath("/api") does, followed through const declarations,
+ * after the prefix a name it starts from is mounted under.
+ */
+export function mapRouterPrefix(expression: Node, mounted: ReadonlyMap<Node, string>): string {
+  return routerPrefix(expression, mounted, 0);
+}
+
+function routerPrefix(expression: Node, mounted: ReadonlyMap<Node, string>, depth: number): string {
   if (depth > 8) return "";
   if (isCallExpression(expression)) {
     const callee = expression.expression;
     if (!isPropertyAccessExpression(callee)) return "";
-    const base = routerPrefix(callee.expression, depth + 1);
+    const base = routerPrefix(callee.expression, mounted, depth + 1);
     const path = expression.arguments.length === 1 ? pathText(expression.arguments[0]) : undefined;
     return path === undefined || path.includes(" ") ? base : joinRoute(base, path);
   }
   if (isIdentifier(expression)) {
     const declaration = constDeclaration(expression);
-    return declaration ? routerPrefix(declaration, depth + 1) : "";
+    const own = declaration ? routerPrefix(declaration, mounted, depth + 1) : "";
+    const mount = mounted.get(expression);
+    return mount === undefined ? own : joinRoute(mount, own);
   }
   return "";
 }
+
+// Methods mounting a router under a path: Express's app.use("/admin", adminRouter), Hono's
+// app.route("/books", books).
+const MOUNTING = new Set(["use", "route"]);
+
+/**
+ * The routers a call mounts under a path, as app.use("/admin", requireAuth, adminRouter) and
+ * app.route("/books", books) do: the names given after the path, middleware among them, the path
+ * argument, whose text a constant may give, and the router mounting them.
+ */
+export function mapMountCall(
+  call: CallExpression,
+): { path: Node; receiver: Node; routers: Identifier[] } | undefined {
+  const callee = call.expression;
+  if (!isPropertyAccessExpression(callee) || !MOUNTING.has(callee.name.text)) return undefined;
+  const path = call.arguments[0];
+  const routers = call.arguments.filter(
+    (argument, at): argument is Identifier => at > 0 && isIdentifier(argument),
+  );
+  return path && routers.length ? { path, receiver: callee.expression, routers } : undefined;
+}
+
+/** The path a mount gives, from its argument's text: a path without a method. */
+export const mapMountPath = (value: string | undefined) => {
+  const path = routePath(value);
+  return path?.includes(" ") ? undefined : path;
+};
 
 // The initializer of the const declaration in the same file that a name refers to, by scope.
 export function constDeclaration(name: Node & { text: string }): Node | undefined {
