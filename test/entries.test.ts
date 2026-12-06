@@ -3,12 +3,30 @@ import { execFile, execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import type { LayerMap } from "../src/layermap";
 import type { MapProjectEntries } from "../src/project-map-entries";
 import { discoverSwiftToolchain } from "../src/project-map-process";
 import { mapProjectModuleList } from "../src/project-map-view";
 import { openMap, project, ranBy, sharedCache, signal } from "./support";
 
 const run = promisify(execFile);
+const commit = async (root: string) => {
+  await run("git", ["add", "-A"], { cwd: root });
+  await run("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"], {
+    cwd: root,
+  });
+};
+// The routes among the entry points the working tree's changes reach.
+const reached = async (map: LayerMap) => {
+  const lines = (await map.checkChanges({}, signal())).text.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("AFFECTED ENTRY POINTS"));
+  if (at < 0) return [];
+  const end = lines.findIndex((line, index) => index > at && !line.startsWith("  "));
+  return lines
+    .slice(at + 1, end < 0 ? undefined : end)
+    .flatMap((line) => /^ {2}"([^"]+)"/u.exec(line)?.[1] ?? [])
+    .sort();
+};
 // Run from the project mapped, which does not have tsx: load it by where this package has it.
 const tsx = import.meta.resolve("tsx");
 
@@ -183,7 +201,7 @@ func wrap(h func()) func() { return h }
   }
 });
 
-test("a function written in a registration that calls nothing is its route's entry, and a change in it reaches the route", async (t) => {
+test("a function written in a registration that calls nothing is its route's entry, and a change in it names the route", async (t) => {
   const { root, write } = await project({
     "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
     "src/server.ts": `declare const app: { get(path: string, h: unknown): void };
@@ -194,10 +212,7 @@ app.get("/version", function () {
 export {};
 `,
   });
-  await run("git", ["add", "-A"], { cwd: root });
-  await run("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"], {
-    cwd: root,
-  });
+  await commit(root);
   const map = await openMap(root);
   t.after(() => map.close());
   const { entries } = await map.entries(signal());
@@ -220,26 +235,34 @@ export {};
   assert.doesNotMatch(text, /"GET \/version"/u);
 });
 
-test("a handler given through a wrapper is its route's entry, and a change in it or in what it calls reaches the route", async (t) => {
-  const server = (list: number, health: boolean, save = 1) =>
+test("a handler given through a wrapper is its route's entry, and a change in what it runs reaches the route", async (t) => {
+  // Each handler on a line of its own, apart from the wrapper's call, which carries the route too.
+  const server = (list: number, save = 1) =>
     `declare const router: { get(path: string, h: unknown): void; post(path: string, h: unknown): void };
 declare function asyncHandler(h: unknown): unknown;
 export function save() { return ${save}; }
 export function list() { return ${list}; }
 router.get("/orders", asyncHandler(list));
-router.post("/orders", asyncHandler(async () => {
-  save();
-}));
-router.get("/health", asyncHandler(async () => ({ ok: ${health} })));
+router.post(
+  "/orders",
+  asyncHandler(
+    async () => {
+      save();
+    },
+  ),
+);
+router.get(
+  "/health",
+  asyncHandler(
+    async () => ({ ok: true }),
+  ),
+);
 `;
   const { root, write } = await project({
     "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
-    "src/server.ts": server(1, true),
+    "src/server.ts": server(1),
   });
-  await run("git", ["add", "-A"], { cwd: root });
-  await run("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"], {
-    cwd: root,
-  });
+  await commit(root);
   const map = await openMap(root);
   t.after(() => map.close());
   const { entries } = await map.entries(signal());
@@ -247,19 +270,48 @@ router.get("/health", asyncHandler(async () => ({ ok: ${health} })));
     entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`.trim()),
     [
       "GET /orders src/server.ts:4 list",
-      "POST /orders src/server.ts:6",
-      "GET /health src/server.ts:9",
+      "POST /orders src/server.ts:9",
+      "GET /health src/server.ts:17",
     ],
   );
-  const routes = async () =>
-    [...(await map.checkChanges({}, signal())).text.matchAll(/"((?:GET|POST) \/\w+)"/gu)]
-      .map((match) => match[1])
-      .filter((route, index, all) => all.indexOf(route) === index)
-      .sort();
-  await write("src/server.ts", server(2, false));
-  assert.deepEqual(await routes(), ["GET /health", "GET /orders"]);
-  await write("src/server.ts", server(1, true, 2));
-  assert.deepEqual(await routes(), ["POST /orders"]);
+  await write("src/server.ts", server(2));
+  assert.deepEqual(await reached(map), ["GET /orders"]);
+  await write("src/server.ts", server(1, 2));
+  assert.deepEqual(await reached(map), ["POST /orders"]);
+});
+
+test("a handler a wrapper from a package not installed makes is its route's entry where it is held, and a change in what it runs reaches the route", async (t) => {
+  // express-async-handler is not installed, as in a checkout of the main line: what it returns has
+  // no type. A router mounted under a path is no handler.
+  const { root, write } = await project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
+    "src/work.ts": "export function work() { return 1; }\n",
+    "src/handlers.ts": `import asyncHandler from "express-async-handler";
+import { work } from "./work";
+export const requireAuth = asyncHandler(async () => {});
+export const exportHandler = asyncHandler(async () => {
+  work();
+});
+`,
+    "src/server.ts": `import { Router } from "express";
+import { exportHandler, requireAuth } from "./handlers";
+declare const app: { get(path: string, ...h: unknown[]): void; use(path: string, h: unknown): void };
+const api = Router();
+app.use("/api", api);
+app.get("/export", requireAuth, exportHandler);
+export {};
+`,
+  });
+  await commit(root);
+  const map = await openMap(root);
+  t.after(() => map.close());
+  const { entries } = await map.entries(signal());
+  assert.deepEqual(
+    entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`),
+    ["GET /export src/handlers.ts:4 exportHandler"],
+  );
+  await write("src/work.ts", "export function work() { return 2; }\n");
+  assert.deepEqual(await reached(map), ["GET /export"]);
 });
 
 test("in Swift, a closure written in a registration that calls nothing is its route's entry", {

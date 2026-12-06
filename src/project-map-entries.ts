@@ -72,12 +72,19 @@ const modulePath = (module: MapModule) =>
 
 type Located = Readonly<{ file: string; line: number; name: string }>;
 
-// A declaration that runs when called, as a handler does: a function or method, or a value holding
-// one (const list = async () => …).
-const runs = (object: MapObject) =>
+// Code that runs when called: a function or method, or a value holding one
+// (const list = async () => …).
+const executes = (object: MapObject) =>
   object.kind === "FUNCTION" ||
   object.kind === "METHOD" ||
   (object.execution !== undefined && object.execution !== "MODULE");
+
+// A declaration that runs when called, as a handler does: code that does, or a value a wrapper made
+// of a function written in it (const list = asyncHandler(async () => …)).
+const runs = (object: MapObject, graph: MapViewGraph) =>
+  executes(object) ||
+  (object.kind === "VARIABLE" &&
+    graph.children(object.id).some((child) => executes(graph.object(child))));
 
 /**
  * The handler a route's relations in one file register. A decorator maps the declaration it is on.
@@ -93,7 +100,11 @@ function handlerOf(relations: readonly MapRelation[], graph: MapViewGraph): MapO
   for (const relation of relations) {
     if (relation.kind !== "REFERENCES" || !relation.to) continue;
     const object = graph.object(relation.to);
-    if (!runs(object) || object.contextRole === "DEPENDENCY" || mapTestPath(object.anchor.path))
+    if (
+      !runs(object, graph) ||
+      object.contextRole === "DEPENDENCY" ||
+      mapTestPath(object.anchor.path)
+    )
       continue;
     given.set(object.id, { object, start: relation.anchor.start, end: relation.anchor.end });
   }

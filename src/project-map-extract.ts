@@ -809,8 +809,8 @@ export async function extractProjectMap(
           ? await project.checker.getShorthandAssignmentValueSymbol(item.node)
           : symbols[index];
         // Values that are not functions, or cannot be resolved, are data flow rather than calls,
-        // unless they read module state.
-        const callable = await targets.resolveCallable(symbol);
+        // unless they read module state. One registered under a route is its handler.
+        const callable = await targets.resolveCallable(symbol, item.argument !== undefined);
         if (!callable?.objects.length && item.readsState) {
           await readState(symbol);
           continue;
