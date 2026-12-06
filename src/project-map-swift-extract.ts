@@ -1568,6 +1568,21 @@ class Relater {
       exported: false,
       execution: "CLOSURE",
     });
+    // A handler written in its registration is given there as a named one is referenced, so that
+    // the route reaches it whether or not it calls anything.
+    const route = this.handlers.get(value);
+    if (route)
+      this.relation(
+        {
+          kind: "REFERENCES",
+          from: this.top(this.declared),
+          to: id,
+          target: "<closure>",
+          argument: route,
+          basis: "SYNTAX_DECLARED",
+        },
+        value,
+      );
     this.closureBody(value, id);
     return id;
   }

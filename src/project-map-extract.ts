@@ -67,7 +67,7 @@ import {
 import { MapOutputCollector } from "./project-map-output";
 import { MapTargetResolver } from "./project-map-resolution";
 import { MapPathFolder } from "./project-map-route-paths";
-import { decoratorRoute, registeredRoute } from "./project-map-routes";
+import { decoratorRoute, mapWrittenHandlerRoute, registeredRoute } from "./project-map-routes";
 import { MapRowValues } from "./project-map-row-values";
 import { mapSourceFiles } from "./project-map-source-files";
 import { MapSourcePositions } from "./project-map-source-positions";
@@ -304,7 +304,7 @@ export async function extractProjectMap(
     return object;
   };
 
-  const folder = new MapPathFolder(input.syntaxOnly ? undefined : project);
+  const folder = new MapPathFolder(input.syntaxOnly ? undefined : project, owned);
   const sqlSites = new MapSqlSites(input.syntaxOnly ? undefined : project);
   const rowValues = new MapRowValues(input.syntaxOnly ? undefined : project);
   trace.phase = "SOURCE_FILES";
@@ -367,6 +367,19 @@ export async function extractProjectMap(
             target: object.name,
             basis: "SYNTAX_DECLARED",
           });
+        // A handler written in its registration is given there as a named one is referenced, so
+        // that the route reaches it whether or not it calls anything.
+        const handles = owned.has(path) && mapWrittenHandlerRoute(node, paths);
+        if (handles)
+          collect.relation({
+            from: item.owner.id,
+            to: object.id,
+            kind: "REFERENCES",
+            anchor: object.anchor,
+            target: object.name,
+            argument: handles,
+            basis: "SYNTAX_DECLARED",
+          });
         if (owned.has(path) && name) declarations.push({ object, name, node, file });
         if (object.kind === "VARIABLE" && !object.execution && item.owner.kind === "FILE")
           moduleVariables.add(object.id);
@@ -384,7 +397,7 @@ export async function extractProjectMap(
       }
       const statement = sql.get(node);
       if (statement !== undefined) {
-        const route = registeredRoute(node, "CALLS", paths.registered);
+        const route = registeredRoute(node, "CALLS", paths);
         collect.note({
           entityRef: item.execution.id,
           kind: "SQL_STATEMENT",
@@ -429,7 +442,7 @@ export async function extractProjectMap(
           target: moduleSpecifier.text,
         };
       } else if (isCallExpression(node) || isNewExpression(node)) {
-        const route = registeredRoute(node, "CALLS", paths.registered);
+        const route = registeredRoute(node, "CALLS", paths);
         reference = {
           node,
           lookup: node.expression,
@@ -479,7 +492,7 @@ export async function extractProjectMap(
             target: label(node),
           };
         } else if (isPropertyAccessExpression(node) && mapValueUse(node)) {
-          const route = registeredRoute(node, "REFERENCES", paths.registered);
+          const route = registeredRoute(node, "REFERENCES", paths);
           reference = {
             node,
             lookup: node.name,
@@ -511,7 +524,7 @@ export async function extractProjectMap(
             !isImportSpecifier(parent);
           if (writes) reference = { node, lookup: node, kind: "WRITES", target: label(node) };
           else if (mapValueUse(node)) {
-            const route = registeredRoute(node, "REFERENCES", paths.registered);
+            const route = registeredRoute(node, "REFERENCES", paths);
             reference = {
               node,
               lookup: node,
@@ -796,8 +809,8 @@ export async function extractProjectMap(
           ? await project.checker.getShorthandAssignmentValueSymbol(item.node)
           : symbols[index];
         // Values that are not functions, or cannot be resolved, are data flow rather than calls,
-        // unless they read module state.
-        const callable = await targets.resolveCallable(symbol);
+        // unless they read module state. One registered under a route is its handler.
+        const callable = await targets.resolveCallable(symbol, item.argument !== undefined);
         if (!callable?.objects.length && item.readsState) {
           await readState(symbol);
           continue;

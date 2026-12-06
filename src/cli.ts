@@ -45,6 +45,11 @@ Usage:
   layermap imports [--json]               every import of the project as it is now, test files
                                           apart: the file and line importing, the file imported,
                                           and the imports with no file of the project, with why
+  layermap entries [--json]               the project's entry points as it is now, test files
+                                          apart: the routes the map finds registered and the pages
+                                          of WeChat mini-programs, each by module with its code's
+                                          file, line and name, and the files that may hold entry
+                                          points the map does not see
 
 The project is the Git work tree around the current directory unless --project names one; the MCP
 server also maps any other repository a tool call's path names.
@@ -112,7 +117,7 @@ async function main(argv: string[]): Promise<number> {
     await claudeHook();
     return 0;
   }
-  if (values.json && command !== "check" && command !== "imports") return usage(1);
+  if (values.json && !["check", "imports", "entries"].includes(command)) return usage(1);
   const { directory: project, git } = await projectDirectory(values.project ?? process.cwd());
   const cache = cacheDirectory();
   const open = async (directory: string) => {
@@ -197,6 +202,24 @@ async function main(argv: string[]): Promise<number> {
               ...imports.unresolved.map(
                 (item) => `${item.from}:${item.line} ${item.specifier} ${item.reason}`,
               ),
+              "",
+            ].join("\n"),
+      );
+      return 0;
+    }
+    if (command === "entries") {
+      const entries = await map.entries(signal);
+      process.stdout.write(
+        values.json
+          ? `${JSON.stringify({ ...entries, layermap: { version, ...map.format } })}\n`
+          : [
+              `ENTRIES (${entries.entries.length})`,
+              ...entries.entries.map(
+                (entry) =>
+                  `${entry.kind} ${entry.id} ← ${entry.file}:${entry.line}${entry.name ? ` ${entry.name}` : ""} (module ${entry.module})`,
+              ),
+              `UNANALYZED FILES (${entries.unanalyzed.length})`,
+              ...entries.unanalyzed,
               "",
             ].join("\n"),
       );

@@ -35,6 +35,7 @@ import {
 import { MapConstantText, mapUnwrapValue } from "./project-map-constant-text";
 import { mapInNodeModules } from "./project-map-installed";
 import { mapSymbolTarget } from "./project-map-resolution";
+import { MapRouterMounts } from "./project-map-route-mounts";
 import { httpMethod } from "./project-map-routes";
 import { mapTestPath } from "./project-map-types";
 import { mapRelativePath } from "./project-map-virtual-files";
@@ -134,10 +135,18 @@ const property = (object: ObjectLiteralExpression, name: string) => {
   return undefined;
 };
 
-/** The paths of one file that its code computes: route registrations, and in tests, requests. */
+/**
+ * The paths of one file that its code computes: route registrations and the prefixes of the
+ * routers they are on, and in tests, requests.
+ */
 export type MapFilePaths = Readonly<{
   /** Registration path arguments, by node: what the route is registered under. */
   registered: ReadonlyMap<Node, string>;
+  /**
+   * The prefix a router is mounted under elsewhere, by the name a registration reaches it through:
+   * adminRouter of adminRouter.post("/add-app", …) where app.use("/admin", adminRouter) mounts it.
+   */
+  mounted: ReadonlyMap<Node, string>;
   /**
    * The requests tests send, by the expression giving the path, written as a route is: the
    * method, if known, then the path, as "POST /api/items". Unknown parts of the path are
@@ -167,11 +176,20 @@ type Request = {
 
 export class MapPathFolder {
   private readonly text: MapConstantText;
-  constructor(private readonly project: Project | undefined) {
+  private readonly mounts: MapRouterMounts;
+  /** `owned`: the project's own files, where routers are mounted. */
+  constructor(
+    private readonly project: Project | undefined,
+    owned: ReadonlySet<string>,
+  ) {
     this.text = new MapConstantText(project, MAX);
+    this.mounts = new MapRouterMounts(project, owned, (node) => this.fold(node, false, 0));
   }
 
-  /** The computed registration paths of a file and, for a test file, the requests it sends. */
+  /**
+   * The computed registration paths of a file and the prefixes of their routers and, for a test
+   * file, the requests it sends.
+   */
   async file(file: SourceFile, test: boolean): Promise<MapFilePaths> {
     const registered = new Map<Node, string>();
     const requested = new Map<Node, string>();
@@ -218,6 +236,7 @@ export class MapPathFolder {
       const value = await this.fold(node, false, 0);
       if (value !== undefined) registered.set(node, value);
     }
+    const mounted = test ? new Map<Node, string>() : await this.mounts.file(file, registered);
     const values = new Map<Request, string | undefined>();
     for (const request of requests) values.set(request, await this.fold(request.node, true, 0));
     const path = (request: Request) => {
@@ -288,7 +307,7 @@ export class MapPathFolder {
     for (const [at, { node, method }] of sending.entries())
       if (urls[at])
         requested.set(node, method ? `${method} ${MAP_PATH_PARAMETER}` : MAP_PATH_PARAMETER);
-    return { registered, requested };
+    return { registered, mounted, requested };
   }
 
   // The request a call of a test sends, if any: client.get(path), request(app).post(path),

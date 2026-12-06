@@ -1,6 +1,6 @@
 import type { CodeIndexStore } from "./code-index-store";
 import { type GitRunner, type GitRunOptions, gitGrep } from "./git-runner";
-import { mapTestPath } from "./project-map-types";
+import { type MapRelation, mapTestPath } from "./project-map-types";
 
 // A route and the code that requests it are linked by a path string, which no compiler follows: a
 // frontend's fetch("/api/v1/items/" + id), a generated client's url: "/api/v1/items/{id}", a
@@ -23,6 +23,9 @@ export type MapRouteClientSearch = Readonly<{
 }>;
 
 type Segment = Readonly<{ text: string; param: boolean }>;
+// A path requested, and whether it is the API's: it spells out a mount prefix (/api/v1/items) or
+// follows a placeholder for a base URL (`${base}/items`), as a link to a frontend's own page does not.
+type PathRequest = Readonly<{ segments: readonly Segment[]; api: boolean }>;
 
 // Where code and templates request paths: the mapped languages and the template kinds.
 const CLIENT_FILES = [
@@ -111,40 +114,45 @@ export function mapRouteServes(route: string, request: string): boolean {
 /** A route's path segments from its label ("GET|POST /items/{id}"). */
 const routeSegments = (label: string) => segments(mapRouteLabel(label).path);
 
-/**
- * The longest stretch of a route's path that code requesting it spells out, parameters left out:
- * "/funds/items" of "GET /funds/items/{id}/read"; a path with no parameter whole, as written.
- */
-export function mapRouteLiteral(label: string): string {
-  const all = routeSegments(label);
-  if (!all.some((segment) => segment.param)) return mapRouteLabel(label).path;
-  let longest = "";
-  let stretch = "";
-  for (const segment of [...all, { text: "", param: true }])
-    if (!segment.param) stretch += `/${segment.text}`;
-    else {
-      if (stretch.length > longest.length) longest = stretch;
-      stretch = "";
-    }
-  return longest;
+// Whether a route has a segment long enough to tell a request of it from others'.
+const searchable = (route: readonly Segment[]) =>
+  route.some((segment) => !segment.param && segment.text.length >= 3);
+
+// What text requesting one of these routes names: a literal segment of its path, as "/items".
+function routeNeedles(routes: readonly (readonly Segment[])[]): string[] {
+  const needles = new Set<string>();
+  for (const route of routes)
+    for (const segment of route) if (!segment.param) needles.add(`/${segment.text}`);
+  return [...needles];
 }
 
 /**
  * The path a string literal requests, if it is one: at its start, after a leading placeholder for
- * a base URL (`${base}/items`), after a scheme and host, in a Thymeleaf @{...} link, or after
- * Spring's redirect: and forward:. A literal that ends in a slash and is joined with what follows
- * ("/items/" + id) gains a parameter.
+ * a base URL (`${base}/items`, Python's f"{base}/items"), after a scheme and host, in a Thymeleaf
+ * @{...} link, or after Spring's redirect: and forward:. A literal that ends in a slash and is
+ * joined with what follows ("/items/" + id) gains a parameter.
  */
-function requestedPath(literal: string, joined: boolean): Segment[] | undefined {
+function requestedPath(literal: string, joined: boolean): PathRequest | undefined {
   const match =
-    /^(?:https?:\/\/[^/\s]+|(?:\$\{[^}]*\})+|@\{|redirect:|forward:)?(\/[^\s?#()"'`,;|]*)/u.exec(
+    /^(https?:\/\/[^/\s]+|(?:\$?\{[^}]*\})+|@\{|redirect:|forward:)?(\/[^\s?#()"'`,;|]*)/u.exec(
       literal,
     ) ?? undefined;
-  const path = match?.[1];
+  const path = match?.[2];
   if (!path || path.startsWith("//") || path.length < 3) return undefined;
   const parts = segments(path);
   if (joined && path.endsWith("/")) parts.push({ text: "*", param: true });
-  return parts;
+  const based = /^\$?\{/u.test(match?.[1] ?? "");
+  return { segments: parts, api: based || MOUNT.test(parts[0]?.text ?? "") };
+}
+
+// The paths a line's string literals request: not those mounting routes under a prefix.
+function* lineRequests(line: string): Generator<PathRequest> {
+  for (const literal of line.matchAll(LITERAL)) {
+    if (MOUNTING.test(line.slice(0, literal.index))) continue;
+    const after = line.slice((literal.index ?? 0) + literal[0].length).trimStart();
+    const requested = requestedPath(literal[2] ?? "", after.startsWith("+"));
+    if (requested) yield requested;
+  }
 }
 
 // A literal segment matches the same text; a route parameter matches any segment; a parameter in
@@ -212,6 +220,70 @@ export function mapRequestedRoutes(routes: Iterable<string>): (request: string) 
 }
 
 /**
+ * Of the requests of a route, the API's: when some spell out its mount prefix or a base URL, the
+ * API is requested that way, and paths without either are the frontend's own pages (a link to
+ * /items beside fetch("/api/v1/items")).
+ */
+export function mapApiRequests<T extends Readonly<{ api: boolean }>>(requests: readonly T[]): T[] {
+  return requests.some((request) => request.api)
+    ? requests.filter((request) => request.api)
+    : [...requests];
+}
+
+/**
+ * The requests a text's string literals send, read as code requesting routes is: for each literal
+ * whose path fits one of these routes, the routes it fits most closely, by path alone, and whether
+ * it is the API's (as `mapApiRequests` tells). Only lines naming a literal segment of a wanted
+ * route are read; undefined when no wanted route has a segment that tells its requests from others'.
+ */
+export function mapTextRequests(
+  routes: Iterable<string>,
+  wanted: Iterable<string>,
+): ((text: string) => Readonly<{ routes: string[]; api: boolean }>[]) | undefined {
+  const asked = [...new Set(wanted)];
+  const sought = asked.map(routeSegments).filter(searchable);
+  if (!sought.length) return undefined;
+  const known = [...new Set([...routes, ...asked])].map((route) => ({
+    route,
+    segments: routeSegments(route),
+  }));
+  const needles = routeNeedles(sought);
+  return (text) => {
+    const found: { routes: string[]; api: boolean }[] = [];
+    if (!needles.some((needle) => text.includes(needle))) return found;
+    for (const line of text.split("\n"))
+      if (needles.some((needle) => line.includes(needle)))
+        for (const { segments, api } of lineRequests(line)) {
+          const closest = closestRoutes(known, segments);
+          if (closest.length) found.push({ routes: closest, api });
+        }
+    return found;
+  };
+}
+
+/**
+ * The relations of a version that register a route, each with the route's label: a decorator on
+ * its handler, a reference to a handler from the code registering it, or a call in a handler that
+ * is a function written in the registration.
+ */
+export function mapRouteRelations(
+  store: CodeIndexStore,
+  version: string,
+): Readonly<{ route: string; relation: MapRelation }>[] {
+  const found: { route: string; relation: MapRelation }[] = [];
+  for (const row of store.database
+    .prepare(
+      "SELECT relation_json FROM project_map_relations WHERE version_ref = ? AND (json_extract(relation_json, '$.route') IS NOT NULL OR json_extract(relation_json, '$.argument') LIKE '%/%')",
+    )
+    .all(version)) {
+    const relation = JSON.parse(String(row.relation_json)) as MapRelation;
+    const route = mapRegisteredRoute(relation);
+    if (route) found.push({ route, relation });
+  }
+  return found;
+}
+
+/**
  * The routes the map found registered, and the lines (path:line) registering them: those lines
  * define routes rather than request them.
  */
@@ -221,18 +293,7 @@ export function routeRegistrations(
 ): { routes: Set<string>; sites: Set<string> } {
   const routes = new Set<string>();
   const sites = new Set<string>();
-  for (const row of store.database
-    .prepare(
-      "SELECT relation_json FROM project_map_relations WHERE version_ref = ? AND (json_extract(relation_json, '$.route') IS NOT NULL OR json_extract(relation_json, '$.argument') LIKE '%/%')",
-    )
-    .all(version)) {
-    const relation = JSON.parse(String(row.relation_json)) as {
-      anchor: { path: string; startLine: number; endLine: number };
-      argument?: string;
-      route?: string;
-    };
-    const route = mapRegisteredRoute(relation);
-    if (!route) continue;
+  for (const { route, relation } of mapRouteRelations(store, version)) {
     routes.add(route);
     for (let line = relation.anchor.startLine; line <= relation.anchor.endLine; line++)
       sites.add(`${relation.anchor.path}:${line}`);
@@ -251,56 +312,42 @@ export async function routeClients(
   git: GitRunner,
   options: GitRunOptions,
 ): Promise<MapRouteClientSearch> {
-  const searchable = routes
+  const sought = routes
     .map((entry) => ({ ...entry, segments: routeSegments(entry.route) }))
-    .filter((entry) =>
-      entry.segments.some((segment) => !segment.param && segment.text.length >= 3),
-    );
-  const wanted = searchable.slice(0, LIMIT.routes);
-  const past =
-    searchable.length > wanted.length ? { unsearched: searchable.length - wanted.length } : {};
+    .filter((entry) => searchable(entry.segments));
+  const wanted = sought.slice(0, LIMIT.routes);
+  const past = sought.length > wanted.length ? { unsearched: sought.length - wanted.length } : {};
   // A request is the route it fits most closely among those the map knows, the removed ones included.
   const known = [...new Set([...registrations.routes, ...wanted.map((entry) => entry.route)])].map(
     (route) => ({ route, segments: routeSegments(route) }),
   );
   // git grep narrows the files to lines naming one of the routes' literal segments as a path part.
-  const needles = new Set<string>();
-  for (const entry of wanted)
-    for (const segment of entry.segments) if (!segment.param) needles.add(`/${segment.text}`);
-  if (!needles.size) return { routes: [] };
-  const search = await gitGrep(git, { strings: [...needles], paths: CLIENT_FILES }, options);
+  const needles = routeNeedles(wanted.map((entry) => entry.segments));
+  if (!needles.length) return { routes: [] };
+  const search = await gitGrep(git, { strings: needles, paths: CLIENT_FILES }, options);
   if (search.failed) return { routes: [], failed: search.failed, ...past };
-  // Each route's requests, and whether each one's path starts with a mount prefix (/api, /v1).
-  const clients = new Map<string, Map<string, boolean>>();
+  // Each route's requests, by where they are.
+  const clients = new Map<string, { site: string; api: boolean }[]>();
   for (const { path: file, line, text } of search.hits) {
     if (mapTestPath(file) || registrations.sites.has(`${file}:${line}`)) continue;
-    for (const literal of text.matchAll(LITERAL)) {
-      if (MOUNTING.test(text.slice(0, literal.index))) continue;
-      const after = text.slice((literal.index ?? 0) + literal[0].length).trimStart();
-      const requested = requestedPath(literal[2] ?? "", after.startsWith("+"));
-      if (!requested) continue;
-      const closest = new Set(closestRoutes(known, requested));
-      const mounted = MOUNT.test(requested[0]?.text ?? "");
-      for (const entry of wanted)
-        if (closest.has(entry.route))
-          clients.set(
-            entry.route,
-            (clients.get(entry.route) ?? new Map()).set(`${file}:${line}`, mounted),
-          );
+    for (const { segments, api } of lineRequests(text)) {
+      const closest = new Set(closestRoutes(known, segments));
+      for (const entry of wanted) {
+        if (!closest.has(entry.route)) continue;
+        const sites = clients.get(entry.route) ?? [];
+        sites.push({ site: `${file}:${line}`, api });
+        clients.set(entry.route, sites);
+      }
     }
   }
-  // When some requests spell out the mount prefix, the API is requested that way, and paths
-  // without it are the frontend's own pages (a link to /items beside fetch("/api/v1/items")).
   const requestedRoutes = wanted
-    .map(({ route, removed }) => {
-      const found = [...(clients.get(route) ?? [])];
-      const mounted = found.some(([, prefixed]) => prefixed);
-      return {
-        route,
-        removed,
-        clients: found.filter(([, prefixed]) => prefixed || !mounted).map(([site]) => site),
-      };
-    })
+    .map(({ route, removed }) => ({
+      route,
+      removed,
+      clients: [
+        ...new Set(mapApiRequests(clients.get(route) ?? []).map((request) => request.site)),
+      ],
+    }))
     .filter((entry) => entry.clients.length);
   return { routes: requestedRoutes, ...past };
 }

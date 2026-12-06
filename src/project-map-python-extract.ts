@@ -28,7 +28,6 @@ import {
   type ListNode,
   type MemberAccessNode,
   type ModuleNameNode,
-  type ModuleNode,
   type NameNode,
   type ParameterNode,
   type ParseNode,
@@ -42,6 +41,7 @@ import {
   type WithNode,
 } from "pyright-internal/parser/parseNodes";
 import { type PythonProgram, pythonStandardLibrary } from "./project-map-python-host";
+import { joinRoute, PythonRouters, routeText } from "./project-map-python-routes";
 
 // Facts in the shape of MapFactsSchema (project-map-facts.ts), with UTF-16 offsets.
 type Kind =
@@ -137,25 +137,6 @@ function literal(node: ParseNode | undefined): string | undefined {
 
 const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]);
 
-// A route path: a string literal, including the empty path a route at its router's prefix uses.
-function routeText(node: ParseNode | undefined): string | undefined {
-  if (node?.nodeType !== ParseNodeType.StringList) return undefined;
-  const parts = (node as StringListNode).d.strings;
-  if (!parts.every((part) => part.nodeType === ParseNodeType.String)) return undefined;
-  const value = parts.map((part) => (part as StringNode).d.value).join("");
-  return value.length <= 256 ? value : undefined;
-}
-
-// A path joined to the prefix it is registered under, with one slash between them.
-function joinRoute(prefix: string, path: string): string {
-  const joined = !prefix
-    ? path
-    : !path
-      ? prefix
-      : `${prefix.replace(/\/+$/u, "")}/${path.replace(/^\/+/u, "")}`;
-  return joined.startsWith("/") || joined.startsWith("$") ? joined : `/${joined}`;
-}
-
 // A docstring: the first statement of a body when it is a lone string literal.
 function docstring(statements: ParseNode[]): ParseNode | undefined {
   const first = statements[0];
@@ -189,6 +170,15 @@ class Extraction {
     readonly source: PythonProgram,
     readonly evaluator: TypeEvaluator,
   ) {}
+
+  // The prefixes of the project's routers, once its modules are declared.
+  private routers?: PythonRouters;
+  setRouters(routers: PythonRouters) {
+    this.routers = routers;
+  }
+  routerPrefix(name: NameNode): string {
+    return this.routers?.prefix(name) ?? "";
+  }
 
   add(fact: Omit<PythonObjectFact, "id">): number {
     const id = this.facts.objects.length + 1;
@@ -775,43 +765,9 @@ class Relater extends ParseTreeWalker {
     this.x.relation({ ...fact, path: this.path });
   }
 
-  // Module-level names assigned once to a router made with a path prefix, as
-  // APIRouter(prefix="/v1") or Blueprint("admin", __name__, url_prefix="/admin") are.
-  private routers?: Map<string, string>;
-  private routerPrefix(name: string): string {
-    if (!this.routers) {
-      const prefixes = new Map<string, string>();
-      const assigned = new Map<string, number>();
-      for (const statement of (this.scopes[0] as ModuleNode).d.statements) {
-        if (statement.nodeType !== ParseNodeType.StatementList) continue;
-        for (const inner of (statement as StatementListNode).d.statements) {
-          if (inner.nodeType !== ParseNodeType.Assignment) continue;
-          const { leftExpr, rightExpr } = (inner as AssignmentNode).d;
-          const target =
-            leftExpr.nodeType === ParseNodeType.TypeAnnotation
-              ? (leftExpr as TypeAnnotationNode).d.valueExpr
-              : leftExpr;
-          if (target.nodeType !== ParseNodeType.Name) continue;
-          const name = (target as NameNode).d.value;
-          assigned.set(name, (assigned.get(name) ?? 0) + 1);
-          if (rightExpr.nodeType !== ParseNodeType.Call) continue;
-          for (const argument of (rightExpr as CallNode).d.args) {
-            const keyword = argument.d.name?.d.value;
-            const prefix = routeText(argument.d.valueExpr);
-            if ((keyword === "prefix" || keyword === "url_prefix") && prefix !== undefined)
-              prefixes.set(name, prefix);
-          }
-        }
-      }
-      for (const [name, count] of assigned) if (count > 1) prefixes.delete(name);
-      this.routers = prefixes;
-    }
-    return this.routers.get(name) ?? "";
-  }
-
   // The route a decorator registers its function under, when it says more than the decorator's
   // argument: router.put("/{id}") or app.route("/items", methods=["GET", "POST"]) on a router
-  // whose prefix this module sets.
+  // with a prefix, its own or one an app including it gives.
   private route(call: CallNode, argument: string | undefined): string | undefined {
     const callee = call.d.leftExpr;
     if (callee.nodeType !== ParseNodeType.MemberAccess) return undefined;
@@ -836,9 +792,7 @@ class Relater extends ParseTreeWalker {
       return undefined;
     const receiver = (callee as MemberAccessNode).d.leftExpr;
     const prefix =
-      receiver.nodeType === ParseNodeType.Name
-        ? this.routerPrefix((receiver as NameNode).d.value)
-        : "";
+      receiver.nodeType === ParseNodeType.Name ? this.x.routerPrefix(receiver as NameNode) : "";
     const route = `${methods.length ? `${methods.join("|")} ` : ""}${joinRoute(prefix, path)}`;
     return route.length <= 256 && route !== argument ? route : undefined;
   }
@@ -1383,6 +1337,13 @@ export function extractPython(source: PythonProgram): PythonFacts {
     });
     modules.push({ path, file, tree });
   }
+  x.setRouters(
+    new PythonRouters(
+      (name) => x.declarations(name),
+      (uri) => source.pathOf(uri),
+      modules,
+    ),
+  );
   for (const { path, file, tree } of modules) new Relater(x, path, file, tree).walk(tree);
   implementations(x);
   return x.facts;

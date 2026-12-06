@@ -14,6 +14,7 @@ import {
   type Project,
   SignatureKind,
   SymbolFlags,
+  TypeFlags,
 } from "typescript/unstable/async";
 import { mapExportedFunction } from "./project-map-declarations";
 import { mapCallableCarrier, mapUnwrapExpression } from "./project-map-execution";
@@ -55,8 +56,9 @@ type Resolution = {
 export class MapTargetResolver {
   private readonly cache = new Map<number, Resolution>();
   private readonly mappedCache = new Map<number, MapObject[]>();
-  // Whether what a value's symbol holds can be called, by its type.
-  private readonly callableTypes = new Map<number, Promise<boolean>>();
+  // Whether what a value's symbol holds can be called, by its type; undefined where its type says
+  // nothing (any, unknown).
+  private readonly callableTypes = new Map<number, Promise<boolean | undefined>>();
   constructor(
     private readonly project: Project,
     private readonly input: MapWorkerInput,
@@ -142,9 +144,12 @@ export class MapTargetResolver {
   }
 
   // A value links only a function, a method or a binding initialized with a function expression.
-  // Other values stay unlinked, so resolving them never materializes locals.
+  // Other values stay unlinked, so resolving them never materializes locals. A value a route's
+  // registration is given (handler) is one unless its type says it cannot be called, as a wrapper
+  // from a package that is not installed leaves its result without a type.
   async resolveCallable(
     symbol: CompilerSymbol | undefined,
+    handler = false,
     depth = 0,
   ): Promise<Resolution | undefined> {
     if (this.input.syntaxOnly || !symbol) return undefined;
@@ -167,7 +172,7 @@ export class MapTargetResolver {
                   )
                 : undefined
             : undefined;
-        const linked = named && (await this.resolveCallable(named, depth + 1));
+        const linked = named && (await this.resolveCallable(named, handler, depth + 1));
         if (linked) return linked;
         // A binding initialized with a function, or a default export of one, or a function a
         // CommonJS module exports: exports.getUser = (req, res) => ...
@@ -180,12 +185,12 @@ export class MapTargetResolver {
         )
           callable = true;
         // A function a wrapper returns, as Express handlers are: catchAsync(async (req, res) => ...),
-        // memo(() => ...). A call taking a function is a wrapper when what it gives can be called.
-        else if (
-          (exported?.wrapped || (value && wraps(value))) &&
-          (await this.callableType(target))
-        )
-          callable = true;
+        // memo(() => ...). A call taking a function is a wrapper when what it gives can be called,
+        // or, registered as a route's handler, has no type that says.
+        else if (exported?.wrapped || (value && wraps(value))) {
+          const calls = await this.callableType(target);
+          if (calls || (handler && calls === undefined)) callable = true;
+        }
       }
     if (!callable) return undefined;
     const resolved = await this.resolve(target);
@@ -197,14 +202,13 @@ export class MapTargetResolver {
    * namespace, the export it takes: const { f } = await import("./m"), import("./m").then(({ f }) =>
    * ...), const { f } = ns. A binding taken apart from any other object stays the binding.
    */
-  private callableType(symbol: CompilerSymbol): Promise<boolean> {
+  private callableType(symbol: CompilerSymbol): Promise<boolean | undefined> {
     const known = this.callableTypes.get(symbol.id);
     if (known) return known;
     const result = (async () => {
       const type = await this.project.checker.getTypeOfSymbol(symbol);
-      return Boolean(
-        type && (await this.project.checker.getSignaturesOfType(type, SignatureKind.Call)).length,
-      );
+      if (!type || type.flags & TypeFlags.AnyOrUnknown) return undefined;
+      return (await this.project.checker.getSignaturesOfType(type, SignatureKind.Call)).length > 0;
     })();
     this.callableTypes.set(symbol.id, result);
     return result;

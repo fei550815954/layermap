@@ -31,10 +31,14 @@ process.once(
         if (message.operation === "REFERENCES") {
           if (!message.targets) throw new Error("PROJECT_MAP_PROTOCOL_INVALID");
           trace.phase = "REFERENCES";
-          process.send?.({ result: findPythonReferences(source, message.targets) });
+          const result = findPythonReferences(source, message.targets);
+          source.checkStandardLibrary();
+          process.send?.({ result });
         } else {
           trace.phase = "TRAVERSAL";
-          process.send?.({ result: extractPython(source) });
+          const result = extractPython(source);
+          source.checkStandardLibrary();
+          process.send?.({ result });
         }
       } finally {
         trace.phase = "DISPOSE";

@@ -118,6 +118,8 @@ declare function Get(path?: string): MethodDecorator;
 export class UsersController {
   @Get(":id")
   find() { return 1; }
+  @Get("/")
+  list() { return []; }
 }
 `,
   });
@@ -139,6 +141,106 @@ export class UsersController {
     await decoratedLine(root, "src/controller.ts", "UsersController.find"),
     /@Get\(":id"\) route "GET \/users\/:id"/u,
   );
+  // The controller's root is its path.
+  assert.match(
+    await decoratedLine(root, "src/controller.ts", "UsersController.list"),
+    /@Get\("\/"\) route "GET \/users"/u,
+  );
+});
+
+test("TypeScript routes join the paths their routers are mounted under in other files", async () => {
+  // Express and Hono are not installed: the mounts are read from the code alone.
+  const { root } = await project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
+    "src/handlers.ts": `export function login() { return 1; }
+export function addApp() { return 1; }
+export function status() { return 1; }
+export function scan() { return 1; }
+export function items() { return 1; }
+export function book() { return 1; }
+export function requireAuth() { return 1; }
+export function overview() { return 1; }
+export function home() { return 1; }
+`,
+    "src/admin/auth.ts": `import { Router } from "express";
+import { login } from "../handlers";
+export const authRouter = Router();
+authRouter.get("/login", login);
+`,
+    "src/admin/server.ts": `import { Router } from "express";
+import { addApp } from "../handlers";
+import { authRouter } from "./auth";
+export const adminRouter = Router();
+adminRouter.use("/auth", authRouter);
+adminRouter.post("/add-app", addApp);
+`,
+    "src/routes/system.ts": `import { Router } from "express";
+import { status } from "../handlers";
+const router = Router();
+router.get("/status", status);
+export default router;
+`,
+    "src/routes/wifi.ts": `import { Router } from "express";
+import { overview, scan } from "../handlers";
+const router = Router();
+router.get("/", overview);
+router.post("/scan", scan);
+export default router;
+`,
+    "src/routes/shared.ts": `import { Router } from "express";
+import { items } from "../handlers";
+export const shared = Router();
+shared.get("/items", items);
+`,
+    "src/books.ts": `import { Hono } from "hono";
+import { book } from "./handlers";
+export const books = new Hono();
+books.get("/:id", book);
+`,
+    "src/paths.ts": `export const API = "/api";\n`,
+    "src/server.ts": `import express from "express";
+import { Hono } from "hono";
+import { adminRouter } from "./admin/server";
+import { home, requireAuth } from "./handlers";
+import systemRoutes from "./routes/system";
+import networkRoutes from "./routes/wifi";
+import { shared } from "./routes/shared";
+import { books } from "./books";
+import { API } from "./paths";
+const app = express();
+app.use("/admin", adminRouter);
+app.use(\`\${API}/system\`, systemRoutes);
+app.use(API + "/wifi", requireAuth, networkRoutes);
+app.use("/v1", shared);
+app.use("/v2", shared);
+const web = new Hono();
+web.route("/books", books);
+new Hono().basePath("/site").get("/", home);
+`,
+    // A test mounting a router elsewhere does not make its prefix uncertain.
+    "src/server.test.ts": `import express from "express";
+import { adminRouter } from "./admin/server";
+express().use("/elsewhere", adminRouter);
+`,
+  });
+  const map = await openMap(root);
+  try {
+    const { entries } = await map.entries(signal());
+    assert.deepEqual(entries.map((entry) => `${entry.id} ${entry.name}`).sort(), [
+      "GET /admin/auth/login login",
+      // A router's root is the path it is mounted under.
+      "GET /api/system/status status",
+      "GET /api/wifi overview",
+      "GET /books/:id book",
+      // Mounted under two paths: which one a route has is not known.
+      "GET /items items",
+      "GET /site home",
+      "POST /admin/add-app addApp",
+      "POST /api/wifi/scan scan",
+    ]);
+  } finally {
+    await map.close();
+  }
 });
 
 test("Python routes join the router's prefix and name their methods", async () => {
@@ -166,6 +268,95 @@ def save_order():
     await decoratedLine(root, "app/orders.py", "save_order"),
     /@router\.route route "POST\|PUT \/orders"/u,
   );
+});
+
+test("Python routes join the prefixes of the routers including theirs in other modules", async () => {
+  // FastAPI is not installed: the includes are read from the code alone.
+  const { root } = await project({
+    "app/core/config.py": `class Settings:
+    API_V1_STR: str = "/api/v1"
+
+
+settings = Settings()
+`,
+    "app/api/routes/items.py": `from fastapi import APIRouter
+
+router = APIRouter(prefix="/items", tags=["items"])
+
+
+@router.get("/{item_id}")
+def read_item(item_id: int):
+    return item_id
+`,
+    "app/api/routes/login.py": `from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.post("/login/access-token")
+def login():
+    return 1
+`,
+    "app/api/main.py": `from fastapi import APIRouter
+
+from app.api.routes import items, login
+
+api_router = APIRouter()
+api_router.include_router(login.router)
+api_router.include_router(items.router)
+`,
+    "app/orders.py": `from fastapi import APIRouter
+
+router = APIRouter(prefix="/orders")
+
+
+@router.get("/{order_id}")
+def get_order(order_id: int):
+    return order_id
+`,
+    "app/shared.py": `from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/health")
+def health():
+    return 1
+`,
+    "app/main.py": `from fastapi import FastAPI
+
+from app import shared
+from app.api.main import api_router
+from app.core.config import settings
+from app.orders import router as orders_router
+
+app = FastAPI()
+app.include_router(api_router, prefix=settings.API_V1_STR)
+app.include_router(orders_router, prefix="/shop")
+app.include_router(shared.router, prefix="/a")
+app.include_router(shared.router, prefix="/b")
+`,
+    // A test including a router elsewhere does not make its prefix uncertain.
+    "tests/test_orders.py": `from fastapi import FastAPI
+
+from app.orders import router
+
+FastAPI().include_router(router, prefix="/elsewhere")
+`,
+  });
+  const map = await openMap(root);
+  try {
+    const { entries } = await map.entries(signal());
+    assert.deepEqual(entries.map((entry) => `${entry.id} ${entry.name}`).sort(), [
+      "GET /api/v1/items/{item_id} read_item",
+      // Included under two paths: which one a route has is not known.
+      "GET /health health",
+      "GET /shop/orders/{order_id} get_order",
+      "POST /api/v1/login/access-token login",
+    ]);
+  } finally {
+    await map.close();
+  }
 });
 
 test("Java routes join the class mapping and name their methods", {

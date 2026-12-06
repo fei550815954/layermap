@@ -308,8 +308,8 @@ export class MapDataChange {
       entries.push({ ...entry, columns: [...through].sort() });
     }
     const tests = new Map<string, { names: Set<string>; why: string; rank: number }>();
-    // Tests found by their text alone (a stretch of a route's path, a member name on a receiver of
-    // unknown type) are weak evidence, and the code reading a column is often wide: they are left out.
+    // Tests found by their text alone (a route's path not read as its request, a member name on a
+    // receiver of unknown type) are weak evidence, and the code reading a column is often wide: they are left out.
     for (const [path, test] of readers.tests)
       if (!trace.tests.has(path) && test.rank < WEAK_TEST_RANK) tests.set(path, test);
     // A test's own SQL reading the column: the test runs it.

@@ -199,7 +199,7 @@ export type MapChangedRunBy = Readonly<{
    * listed), labeled as `untested` labels them.
    * `calls`: the related test files whose code calls it, directly or through other code, other
    * tests' code included. `routes`: those not in `calls` requesting, or where the map does not read
-   * their requests naming a stretch of the path of, a route whose handler is it or calls it. Both
+   * their requests naming the path of, a route whose handler is it or calls it. Both
    * closest first, as `tests` lists them; both empty when no related test is found to run it.
    */
   changed: readonly Readonly<{
@@ -236,7 +236,7 @@ export type MapUntestedChanges = Readonly<{
   entries: readonly MapChangeEntry[];
   /**
    * Changed declarations reached only through a route a given test requests or, where the map
-   * does not read its requests, names a stretch of the path of.
+   * does not read its requests, names the path of.
    */
   throughRoutes: readonly string[];
   /** The routes above the change the given tests request. */

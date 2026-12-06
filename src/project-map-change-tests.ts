@@ -4,11 +4,12 @@ import type { CodeIndexStore } from "./code-index-store";
 import { type Tracer, testEntries, WEAK_TEST_RANK } from "./project-map-change-trace";
 import type { MapChangedFile, MapChangeEntry } from "./project-map-change-types";
 import {
+  mapApiRequests,
   mapRegisteredRoute,
   mapRequestedRoutes,
   mapRouteLabel,
-  mapRouteLiteral,
   mapRouteServes,
+  mapTextRequests,
   routeRegistrations,
 } from "./project-map-clients";
 import { mapReadsRequests } from "./project-map-language";
@@ -183,6 +184,8 @@ export class RouteRequests {
   }[] = [];
   private known?: Set<string>;
   private candidates?: string[];
+  /** The routes the map found registered. */
+  readonly routes: ReadonlySet<string>;
   /** The most runnable tests one search left unread when the check's deadline came. */
   unsearched = 0;
 
@@ -193,7 +196,8 @@ export class RouteRequests {
     private readonly project: string | undefined,
     private readonly until: number,
   ) {
-    const closest = mapRequestedRoutes(routeRegistrations(store, version).routes);
+    this.routes = routeRegistrations(store, version).routes;
+    const closest = mapRequestedRoutes(this.routes);
     for (const row of store.database
       .prepare(
         "SELECT entity_ref, note_json FROM project_map_notes WHERE version_ref = ? AND json_extract(note_json, '$.kind') = 'ROUTE_REQUEST'",
@@ -272,11 +276,11 @@ export class RouteRequests {
 
 // Tests that request an affected route over HTTP: no call links them, but they request its path.
 // The requests tests send are in the map, matched to routes as code requesting them is, by method
-// and path. A test naming a stretch of a route's path, the longest literal one, mentions it, so
-// parameters and prefixes added where the router is mounted do not hide it; where the map does not
-// read requests, a test naming the whole path requests the route, and one naming a stretch of it
-// may. Returns the routes some test requests: a mention of a stretch alone does not say the test
-// requests that route, so it does not hold the route.
+// and path. Where the map does not read a test's requests, its string literals are read for them
+// as code outside the tests is, by path alone, the frontend's own pages left out: a path closest to
+// one route requests it; one closest to several, the methods of one path, may be a request of
+// any, so it mentions each and does not hold them. In a test whose requests the map reads, a path
+// in its text that is not one of them mentions the route. Returns the routes some test requests.
 export async function routeTests(
   requests: RouteRequests,
   entries: readonly MapChangeEntry[],
@@ -291,40 +295,37 @@ export async function routeTests(
       tracer.requester(label, file);
       for (const name of names) tracer.test(file, name, `requests ${JSON.stringify(label)}`, 2);
     }
-  // Routes sharing a stretch (GET and DELETE /users/{id}) are each mentioned where it is named.
-  const fragments = new Map<string, string[]>();
-  for (const label of affected) {
-    const fragment = routeFragment(label);
-    if (fragment) fragments.set(fragment, [...(fragments.get(fragment) ?? []), label]);
-  }
-  if (!fragments.size) return requested;
+  const inText = mapTextRequests(requests.routes, affected);
+  if (!inText) return requested;
+  // Each affected route's requests in the tests' text, read before any is taken as one.
+  const found = new Map<
+    string,
+    { file: string; api: boolean; sole: boolean; read: boolean; rank: number }[]
+  >();
   for await (const [candidate, text] of requests.tests()) {
+    const read = mapReadsRequests(candidate);
     // A mention alone is weak evidence; with another relation it is the strongest one.
     const rank = tracer.tests.has(candidate) ? 2 : WEAK_TEST_RANK;
-    const read = mapReadsRequests(candidate);
-    for (const [fragment, labels] of fragments)
-      if (text.includes(fragment))
-        for (const label of labels) {
-          // Where the map does not read a test's requests, its text is what says which it sends:
-          // naming a route's whole path, the test requests it; a stretch of it, it may.
-          if (!read) {
-            tracer.mentioner(label, candidate);
-            if (fragment === mapRouteLabel(label).path && wholePath(text, fragment)) {
-              requested.add(label);
-              tracer.requester(label, candidate);
-            }
-          }
-          tracer.test(candidate, undefined, `mentions ${JSON.stringify(label)}`, rank);
-        }
+    for (const { routes, api } of inText(text))
+      for (const label of routes) {
+        if (!affected.has(label)) continue;
+        const sites = found.get(label) ?? [];
+        sites.push({ file: candidate, api, sole: routes.length === 1, read, rank });
+        found.set(label, sites);
+      }
   }
+  for (const [label, sites] of found)
+    for (const { file, sole, read, rank } of mapApiRequests(sites)) {
+      if (!read && sole) {
+        requested.add(label);
+        tracer.requester(label, file);
+        tracer.test(file, undefined, `requests ${JSON.stringify(label)}`, 2);
+        continue;
+      }
+      if (!read) tracer.mentioner(label, file);
+      tracer.test(file, undefined, `mentions ${JSON.stringify(label)}`, rank);
+    }
   return requested;
-}
-
-// Whether a text names this path whole somewhere, not as the start of a longer one.
-function wholePath(text: string, path: string): boolean {
-  for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1))
-    if (!/[\w./-]/u.test(text[at + path.length] ?? "")) return true;
-  return false;
 }
 
 // Tests sending a request whose path the map cannot work out, as path(id) gives it, may request
@@ -369,11 +370,4 @@ export function routesIn(graph: MapViewGraph, path: string): Set<string> {
     if (route) routes.add(route);
   }
   return routes;
-}
-
-// The longest literal part of a route's path, which code requesting it spells out; a part too
-// short to tell routes apart is none.
-function routeFragment(label: string): string | undefined {
-  const longest = mapRouteLiteral(label);
-  return longest.replace(/\//gu, "").length >= 4 ? longest : undefined;
 }
