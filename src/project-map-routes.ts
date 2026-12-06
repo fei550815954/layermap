@@ -45,13 +45,19 @@ const isDeclaration = (node: Node) =>
   node.kind === SyntaxKind.ClassDeclaration ||
   node.kind === SyntaxKind.SourceFile;
 
-/** A path joined to the prefix it is registered under, with one slash between them. */
+/**
+ * A path joined to the prefix it is registered under, with one slash between them. A router's root
+ * is the prefix itself, as Express, Hono and NestJS serve it: router.get("/") mounted under /admin
+ * serves /admin.
+ */
 export function joinRoute(prefix: string, path: string): string {
   const joined = !prefix
     ? path
     : !path
       ? prefix
-      : `${prefix.replace(/\/+$/u, "")}/${path.replace(/^\/+/u, "")}`;
+      : path === "/"
+        ? prefix.replace(/\/+$/u, "")
+        : `${prefix.replace(/\/+$/u, "")}/${path.replace(/^\/+/u, "")}`;
   return joined.startsWith("/") || joined.startsWith("$") ? joined : `/${joined}`;
 }
 

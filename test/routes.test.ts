@@ -118,6 +118,8 @@ declare function Get(path?: string): MethodDecorator;
 export class UsersController {
   @Get(":id")
   find() { return 1; }
+  @Get("/")
+  list() { return []; }
 }
 `,
   });
@@ -139,6 +141,11 @@ export class UsersController {
     await decoratedLine(root, "src/controller.ts", "UsersController.find"),
     /@Get\(":id"\) route "GET \/users\/:id"/u,
   );
+  // The controller's root is its path.
+  assert.match(
+    await decoratedLine(root, "src/controller.ts", "UsersController.list"),
+    /@Get\("\/"\) route "GET \/users"/u,
+  );
 });
 
 test("TypeScript routes join the paths their routers are mounted under in other files", async () => {
@@ -152,6 +159,8 @@ export function scan() { return 1; }
 export function items() { return 1; }
 export function book() { return 1; }
 export function requireAuth() { return 1; }
+export function overview() { return 1; }
+export function home() { return 1; }
 `,
     "src/admin/auth.ts": `import { Router } from "express";
 import { login } from "../handlers";
@@ -172,8 +181,9 @@ router.get("/status", status);
 export default router;
 `,
     "src/routes/wifi.ts": `import { Router } from "express";
-import { scan } from "../handlers";
+import { overview, scan } from "../handlers";
 const router = Router();
+router.get("/", overview);
 router.post("/scan", scan);
 export default router;
 `,
@@ -191,7 +201,7 @@ books.get("/:id", book);
     "src/server.ts": `import express from "express";
 import { Hono } from "hono";
 import { adminRouter } from "./admin/server";
-import { requireAuth } from "./handlers";
+import { home, requireAuth } from "./handlers";
 import systemRoutes from "./routes/system";
 import networkRoutes from "./routes/wifi";
 import { shared } from "./routes/shared";
@@ -205,6 +215,7 @@ app.use("/v1", shared);
 app.use("/v2", shared);
 const web = new Hono();
 web.route("/books", books);
+new Hono().basePath("/site").get("/", home);
 `,
     // A test mounting a router elsewhere does not make its prefix uncertain.
     "src/server.test.ts": `import express from "express";
@@ -217,10 +228,13 @@ express().use("/elsewhere", adminRouter);
     const { entries } = await map.entries(signal());
     assert.deepEqual(entries.map((entry) => `${entry.id} ${entry.name}`).sort(), [
       "GET /admin/auth/login login",
+      // A router's root is the path it is mounted under.
       "GET /api/system/status status",
+      "GET /api/wifi overview",
       "GET /books/:id book",
       // Mounted under two paths: which one a route has is not known.
       "GET /items items",
+      "GET /site home",
       "POST /admin/add-app addApp",
       "POST /api/wifi/scan scan",
     ]);
