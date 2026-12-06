@@ -140,7 +140,7 @@ test("a module holding too many entries is split into its subdirectories, past t
   );
 });
 
-test("in Go, a function written in a registration is its route's entry unless it registers routes in it", {
+test("in Go, a function written in a registration, or given to a wrapper there, is its route's entry unless it registers routes in it", {
   skip: !hasGo,
 }, async () => {
   const { root } = await project({
@@ -159,16 +159,24 @@ func Serve(router *Router) {
 		r.Get("/users", show)
 	})
 	router.Get("/ping", func() {})
+	router.Get("/wrapped", wrap(func() {}))
 }
+
+func wrap(h func()) func() { return h }
 `,
   });
   const map = await openMap(root);
   try {
     const { entries } = await map.entries(signal());
-    // The function grouping /admin/users is no entry; the one answering /ping calls nothing.
+    // The function grouping /admin/users is no entry; those answering /ping and /wrapped, one given
+    // through a wrapper, call nothing.
     assert.deepEqual(
       entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`.trim()),
-      ["GET /admin/users web/serve.go:8 show", "GET /ping web/serve.go:14"],
+      [
+        "GET /admin/users web/serve.go:8 show",
+        "GET /ping web/serve.go:14",
+        "GET /wrapped web/serve.go:15",
+      ],
     );
   } finally {
     await map.close();
@@ -210,6 +218,48 @@ export {};
   const { text } = await map.checkChanges({}, signal());
   assert.match(text, /"GET \/health"/u);
   assert.doesNotMatch(text, /"GET \/version"/u);
+});
+
+test("a handler given through a wrapper is its route's entry, and a change in it or in what it calls reaches the route", async (t) => {
+  const server = (list: number, health: boolean, save = 1) =>
+    `declare const router: { get(path: string, h: unknown): void; post(path: string, h: unknown): void };
+declare function asyncHandler(h: unknown): unknown;
+export function save() { return ${save}; }
+export function list() { return ${list}; }
+router.get("/orders", asyncHandler(list));
+router.post("/orders", asyncHandler(async () => {
+  save();
+}));
+router.get("/health", asyncHandler(async () => ({ ok: ${health} })));
+`;
+  const { root, write } = await project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
+    "src/server.ts": server(1, true),
+  });
+  await run("git", ["add", "-A"], { cwd: root });
+  await run("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"], {
+    cwd: root,
+  });
+  const map = await openMap(root);
+  t.after(() => map.close());
+  const { entries } = await map.entries(signal());
+  assert.deepEqual(
+    entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`.trim()),
+    [
+      "GET /orders src/server.ts:4 list",
+      "POST /orders src/server.ts:6",
+      "GET /health src/server.ts:9",
+    ],
+  );
+  const routes = async () =>
+    [...(await map.checkChanges({}, signal())).text.matchAll(/"((?:GET|POST) \/\w+)"/gu)]
+      .map((match) => match[1])
+      .filter((route, index, all) => all.indexOf(route) === index)
+      .sort();
+  await write("src/server.ts", server(2, false));
+  assert.deepEqual(await routes(), ["GET /health", "GET /orders"]);
+  await write("src/server.ts", server(1, true, 2));
+  assert.deepEqual(await routes(), ["POST /orders"]);
 });
 
 test("in Swift, a closure written in a registration that calls nothing is its route's entry", {

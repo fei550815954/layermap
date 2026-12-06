@@ -360,6 +360,22 @@ func (w *walker) literalType(lit *ast.CompositeLit) types.Type {
 func (w *walker) route(expr ast.Expr, label, prefix string) {
 	start, end := w.x.span(expr)
 	w.routes = append(w.routes, routeSpan{start, end, label, prefix, w.executing[len(w.executing)-1]})
+	w.handlerLits(expr)
+}
+
+// handlerLits marks the function literals an expression registered under a path hands on as
+// handlers: itself, or those given to the calls wrapping it, as mw(func(w, r) { … }) and
+// http.HandlerFunc(func(w, r) { … }) are; not those in a value built around them, as
+// &Server{OnError: func() { … }} is, nor those nested in a handler.
+func (w *walker) handlerLits(expr ast.Expr) {
+	switch e := unparen(expr).(type) {
+	case *ast.FuncLit:
+		w.handlers[e] = true
+	case *ast.CallExpr:
+		for _, argument := range e.Args {
+			w.handlerLits(argument)
+		}
+	}
 }
 
 // routeOf is the innermost registered expression enclosing a site.

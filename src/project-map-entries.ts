@@ -81,27 +81,21 @@ const runs = (object: MapObject) =>
 
 /**
  * The handler a route's relations in one file register. A decorator maps the declaration it is on.
- * A registration is given its handler last, after any middleware: a declaration or a function
- * written in it, which it references, or a function whose calls carry the route, as one passed
- * through a wrapper in Go does. Of those, the outermost given last, as the calls of a function
- * nested in a handler carry the route too. Undefined when the map links none.
+ * A registration references its handler, a declaration or a function written in it, directly or
+ * through a wrapper, and gives it last, after any middleware. Of those, the outermost given last,
+ * as what a handler written in the registration references carries the route too. Undefined when
+ * the map links none.
  */
 function handlerOf(relations: readonly MapRelation[], graph: MapViewGraph): MapObject | undefined {
   const decorated = relations.find((relation) => relation.kind === "DECORATED_BY");
   if (decorated) return graph.object(decorated.from);
   const given = new Map<string, { object: MapObject; start: number; end: number }>();
   for (const relation of relations) {
-    const written = relation.kind === "CALLS";
-    const object =
-      relation.kind === "REFERENCES" && relation.to
-        ? graph.object(relation.to)
-        : written
-          ? graph.object(relation.from)
-          : undefined;
-    if (!object || !runs(object) || object.contextRole === "DEPENDENCY") continue;
-    if (mapTestPath(object.anchor.path) || (written && object.execution !== "CLOSURE")) continue;
-    const site = written ? object.anchor : relation.anchor;
-    given.set(object.id, { object, start: site.start, end: site.end });
+    if (relation.kind !== "REFERENCES" || !relation.to) continue;
+    const object = graph.object(relation.to);
+    if (!runs(object) || object.contextRole === "DEPENDENCY" || mapTestPath(object.anchor.path))
+      continue;
+    given.set(object.id, { object, start: relation.anchor.start, end: relation.anchor.end });
   }
   const candidates = [...given.values()];
   return candidates

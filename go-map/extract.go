@@ -615,6 +615,8 @@ type walker struct {
 	declared  []int
 	// Expressions registered under a path constant in this file.
 	routes []routeSpan
+	// Function literals those expressions hand on as handlers.
+	handlers map[*ast.FuncLit]bool
 	// HTTP methods chained onto a registration call, recorded before the call is visited.
 	methods map[*ast.CallExpr][]string
 	// Each local variable's single assigned value (nil when assigned otherwise), built on demand.
@@ -624,7 +626,7 @@ type walker struct {
 }
 
 func (x *extractor) relate(file *sourceFile, u *unit, fileObject int) {
-	w := &walker{x: x, u: u, file: file, executing: []int{fileObject}, declared: []int{fileObject}, methods: map[*ast.CallExpr][]string{}, reads: map[[2]int]bool{}}
+	w := &walker{x: x, u: u, file: file, executing: []int{fileObject}, declared: []int{fileObject}, methods: map[*ast.CallExpr][]string{}, handlers: map[*ast.FuncLit]bool{}, reads: map[[2]int]bool{}}
 	for _, spec := range file.ast.Imports {
 		w.importSpec(spec, fileObject)
 	}
@@ -907,8 +909,8 @@ func (w *walker) funcLit(lit *ast.FuncLit) {
 	id := w.closureOf(lit)
 	// A handler written in its registration is given there as a named one is referenced, so that
 	// the route reaches it whether or not it calls anything.
-	start, end := w.x.span(lit)
-	if span := w.routeOf(start, end); span != nil && span.start == start && span.end == end {
+	if w.handlers[lit] {
+		start, end := w.x.span(lit)
 		w.relation(relationFact{
 			Kind: "REFERENCES", From: w.declared[len(w.declared)-1], To: id, Path: w.file.path,
 			Start: start, End: end, Target: "<anonymous function>", Basis: "SYNTAX_DECLARED",

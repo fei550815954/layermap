@@ -53,39 +53,54 @@ export const httpMethod = (name: string) =>
 
 /**
  * The route a call or value use is registered under: it is, or is inside a function that is, an
- * argument after a registration's path. A call passed directly counts only where the
- * registration is named for an HTTP method (router.get("/users", auth("admin"), list)), since a
- * path and a computed value otherwise say little: fetch("/api/users", options()). Functions in
- * an options object are callbacks of a request, not handlers: useAction("/start", { onSuccess }).
+ * argument after a registration's path, or one given to calls wrapping such an argument, as
+ * router.post("/users", asyncHandler(async () => save())) and router.get("/users", wrap(list))
+ * give them. A call passed directly counts only where the registration is named for an HTTP
+ * method (router.get("/users", auth("admin"), list)), since a path and a computed value otherwise
+ * say little: fetch("/api/users", options()). Functions in an options object are callbacks of a
+ * request, not handlers: useAction("/start", { onSuccess }).
  */
 export function registeredRoute(
   node: Node,
   kind: "CALLS" | "REFERENCES",
   computed: MapComputedPaths = NONE,
 ): string | undefined {
+  // Whether the expression reached hands a handler on: the value used, a function around the node,
+  // or a call given either, as a wrapper is; not what a call returns.
+  let handler = kind === "REFERENCES";
   for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (isFunction(child)) handler = true;
     if (isCallExpression(parent) && parent.arguments.includes(child as never)) {
       const registration = routeOf(parent, parent.arguments.indexOf(child as never), computed);
-      const direct = child === node && (kind === "REFERENCES" || registration?.method);
-      if (registration && (isFunction(child) || direct)) return registration.label;
-    }
+      const direct = child === node && registration?.method;
+      if (registration && (handler || direct)) return registration.label;
+    } else if (!isFunction(child)) handler = false;
     if (isDeclaration(parent)) return undefined;
   }
   return undefined;
 }
 
 /**
- * The route a function written as a registration's argument is registered under, as the handler
- * of app.get("/health", () => ({ ok: true })) is; not one nested in such a function.
+ * The route a function written in a registration is registered under: given as its argument, as
+ * app.get("/health", () => ({ ok: true })) gives it, or to calls wrapping that argument, as
+ * router.post("/users", asyncHandler(async () => …)) does; not one nested in such a function.
  */
 export function mapWrittenHandlerRoute(
   node: Node,
   computed: MapComputedPaths = NONE,
 ): string | undefined {
-  const call = node.parent;
-  if (!isFunction(node) || !call || !isCallExpression(call)) return undefined;
-  const index = call.arguments.indexOf(node as never);
-  return index < 0 ? undefined : routeOf(call, index, computed)?.label;
+  if (!isFunction(node)) return undefined;
+  for (
+    let child = node, call = node.parent;
+    call && isCallExpression(call);
+    child = call, call = call.parent
+  ) {
+    const index = call.arguments.indexOf(child as never);
+    if (index < 0) return undefined;
+    const registration = routeOf(call, index, computed);
+    if (registration) return registration.label;
+  }
+  return undefined;
 }
 
 type Registration = { label: string; method?: string };
