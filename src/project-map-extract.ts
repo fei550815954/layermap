@@ -67,7 +67,7 @@ import {
 import { MapOutputCollector } from "./project-map-output";
 import { MapTargetResolver } from "./project-map-resolution";
 import { MapPathFolder } from "./project-map-route-paths";
-import { decoratorRoute, registeredRoute } from "./project-map-routes";
+import { decoratorRoute, mapWrittenHandlerRoute, registeredRoute } from "./project-map-routes";
 import { MapRowValues } from "./project-map-row-values";
 import { mapSourceFiles } from "./project-map-source-files";
 import { MapSourcePositions } from "./project-map-source-positions";
@@ -365,6 +365,19 @@ export async function extractProjectMap(
             kind: "CONTAINS",
             anchor: object.anchor,
             target: object.name,
+            basis: "SYNTAX_DECLARED",
+          });
+        // A handler written in its registration is given there as a named one is referenced, so
+        // that the route reaches it whether or not it calls anything.
+        const handles = owned.has(path) && mapWrittenHandlerRoute(node, paths.registered);
+        if (handles)
+          collect.relation({
+            from: item.owner.id,
+            to: object.id,
+            kind: "REFERENCES",
+            anchor: object.anchor,
+            target: object.name,
+            argument: handles,
             basis: "SYNTAX_DECLARED",
           });
         if (owned.has(path) && name) declarations.push({ object, name, node, file });

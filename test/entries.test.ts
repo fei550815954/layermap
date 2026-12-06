@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { MapProjectEntries } from "../src/project-map-entries";
+import { discoverSwiftToolchain } from "../src/project-map-process";
 import { mapProjectModuleList } from "../src/project-map-view";
 import { openMap, project, ranBy, sharedCache, signal } from "./support";
 
@@ -19,6 +20,8 @@ const hasGo = (() => {
     return false;
   }
 })();
+// Swift maps use this machine's toolchain, as LayerMap does.
+const swift = await discoverSwiftToolchain();
 
 // Routes in the shapes servers register them: a named handler after middleware, a function written
 // in the registration with one nested in it, a const holding a handler, decorated controller
@@ -137,7 +140,7 @@ test("a module holding too many entries is split into its subdirectories, past t
   );
 });
 
-test("a function given to a registration that registers routes in it groups them, and is no entry", {
+test("in Go, a function written in a registration is its route's entry unless it registers routes in it", {
   skip: !hasGo,
 }, async () => {
   const { root } = await project({
@@ -155,15 +158,88 @@ func Serve(router *Router) {
 	router.Route("/admin", func(r *Router) {
 		r.Get("/users", show)
 	})
+	router.Get("/ping", func() {})
 }
 `,
   });
   const map = await openMap(root);
   try {
     const { entries } = await map.entries(signal());
+    // The function grouping /admin/users is no entry; the one answering /ping calls nothing.
     assert.deepEqual(
-      entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`),
-      ["GET /admin/users web/serve.go:8 show"],
+      entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`.trim()),
+      ["GET /admin/users web/serve.go:8 show", "GET /ping web/serve.go:14"],
+    );
+  } finally {
+    await map.close();
+  }
+});
+
+test("a function written in a registration that calls nothing is its route's entry, and a change in it reaches the route", async (t) => {
+  const { root, write } = await project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
+    "src/server.ts": `declare const app: { get(path: string, h: unknown): void };
+app.get("/health", () => ({ ok: true }));
+app.get("/version", function () {
+  return "1";
+});
+export {};
+`,
+  });
+  await run("git", ["add", "-A"], { cwd: root });
+  await run("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"], {
+    cwd: root,
+  });
+  const map = await openMap(root);
+  t.after(() => map.close());
+  const { entries } = await map.entries(signal());
+  assert.deepEqual(
+    entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`.trim()),
+    ["GET /health src/server.ts:2", "GET /version src/server.ts:3"],
+  );
+  await write(
+    "src/server.ts",
+    `declare const app: { get(path: string, h: unknown): void };
+app.get("/health", () => ({ ok: false }));
+app.get("/version", function () {
+  return "1";
+});
+export {};
+`,
+  );
+  const { text } = await map.checkChanges({}, signal());
+  assert.match(text, /"GET \/health"/u);
+  assert.doesNotMatch(text, /"GET \/version"/u);
+});
+
+test("in Swift, a closure written in a registration that calls nothing is its route's entry", {
+  skip: !swift,
+}, async () => {
+  const { root } = await project({
+    "Package.swift": `// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+  name: "Site",
+  dependencies: [.package(url: "https://github.com/vapor/vapor.git", from: "4.0.0")],
+  targets: [.executableTarget(name: "App", dependencies: [.product(name: "Vapor", package: "vapor")])]
+)
+`,
+    "Sources/App/main.swift": `import Vapor
+
+let app = try Application(.detect())
+app.get("health") { req in
+  "ok"
+}
+try app.run()
+`,
+  });
+  const map = await openMap(root);
+  try {
+    const { entries } = await map.entries(signal());
+    assert.deepEqual(
+      entries.map((entry) => `${entry.id} ${entry.file}:${entry.line} ${entry.name}`.trim()),
+      ["GET /health Sources/App/main.swift:4"],
     );
   } finally {
     await map.close();

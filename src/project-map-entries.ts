@@ -81,9 +81,10 @@ const runs = (object: MapObject) =>
 
 /**
  * The handler a route's relations in one file register. A decorator maps the declaration it is on.
- * A registration is given its handler last, after any middleware: a declaration it references, or
- * a function written in it, which the calls inside it name. Of those, the outermost given last, as
- * the calls of a function nested in a handler carry the route too. Undefined when the map links none.
+ * A registration is given its handler last, after any middleware: a declaration or a function
+ * written in it, which it references, or a function whose calls carry the route, as one passed
+ * through a wrapper in Go does. Of those, the outermost given last, as the calls of a function
+ * nested in a handler carry the route too. Undefined when the map links none.
  */
 function handlerOf(relations: readonly MapRelation[], graph: MapViewGraph): MapObject | undefined {
   const decorated = relations.find((relation) => relation.kind === "DECORATED_BY");

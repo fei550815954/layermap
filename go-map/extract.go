@@ -905,6 +905,15 @@ func (w *walker) closureOf(lit *ast.FuncLit) int {
 
 func (w *walker) funcLit(lit *ast.FuncLit) {
 	id := w.closureOf(lit)
+	// A handler written in its registration is given there as a named one is referenced, so that
+	// the route reaches it whether or not it calls anything.
+	start, end := w.x.span(lit)
+	if span := w.routeOf(start, end); span != nil && span.start == start && span.end == end {
+		w.relation(relationFact{
+			Kind: "REFERENCES", From: w.declared[len(w.declared)-1], To: id, Path: w.file.path,
+			Start: start, End: end, Target: "<anonymous function>", Basis: "SYNTAX_DECLARED",
+		})
+	}
 	w.push(id, id)
 	w.walk(lit.Type)
 	w.walk(lit.Body)

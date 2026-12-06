@@ -74,6 +74,20 @@ export function registeredRoute(
   return undefined;
 }
 
+/**
+ * The route a function written as a registration's argument is registered under, as the handler
+ * of app.get("/health", () => ({ ok: true })) is; not one nested in such a function.
+ */
+export function mapWrittenHandlerRoute(
+  node: Node,
+  computed: MapComputedPaths = NONE,
+): string | undefined {
+  const call = node.parent;
+  if (!isFunction(node) || !call || !isCallExpression(call)) return undefined;
+  const index = call.arguments.indexOf(node as never);
+  return index < 0 ? undefined : routeOf(call, index, computed)?.label;
+}
+
 type Registration = { label: string; method?: string };
 
 // What a call registers the argument at index under, if that argument follows its path.
