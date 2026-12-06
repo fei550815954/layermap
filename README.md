@@ -240,8 +240,8 @@ Agents follow npm's latest version, so the same commit can be checked by another
 day. A program that needs the same results each time, such as a merge gate, runs the command line
 with `LAYERMAP_VERSION` set to the version it was checked with: that version runs, installed if
 need be, and the machine's stays as it is. When it is not the machine's version it keeps its maps
-apart, so the first check builds them. `check --json` and `imports --json` name the version that
-ran, with its analyzers and map schema, under `layermap`.
+apart, so the first check builds them. `check --json`, `imports --json` and `entries --json` name
+the version that ran, with its analyzers and map schema, under `layermap`.
 
 The MCP server tells a client that asks for progress which step a long check is on, and keeps a
 line for each tool call in `logs/calls.jsonl` in the cache: the tool, its arguments, the
@@ -265,6 +265,7 @@ npx layermap check --base main
 npx layermap check test/billing.test.ts   # also: what of the change this test does not run
 npx layermap check --json                 # as JSON: related tests by rank, which of them run each changed declaration, what the map cannot follow, the imports and calls it changes between files
 npx layermap imports --json               # every import of the project as it is now, test files apart: file and line, the file imported, and why the rest reach no file
+npx layermap entries --json               # the project's entry points as it is now, test files apart: the routes it finds registered and WeChat mini-program pages, each by module with its handler's file, line and name, and the files that may hold entry points it cannot see
 ```
 
 **A `layermap` command.** The Claude Code plugin puts one on the PATH of Claude's shell commands.

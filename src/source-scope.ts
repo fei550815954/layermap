@@ -113,16 +113,24 @@ export const initialEvidenceScopeContains = (
     ),
   );
 
-// Automatic preparation is narrower than explicitly requested, policy-bounded reads.
-export const includesInitialEvidencePath = (
-  relativePath: string,
-  scope: InitialEvidenceScope,
-): boolean => {
+/**
+ * Whether a map may hold a path, were it of a kind maps read: not a sensitive file, nor in a
+ * directory maps never hold.
+ */
+export const mayHoldEvidencePath = (relativePath: string): boolean => {
   try {
     assertProjectEvidencePathNotSensitive(relativePath);
   } catch {
     return false;
   }
+  return !isProjectEvidenceTraversalExcluded(relativePath) && !inExcludedDirectory(relativePath);
+};
+
+// Automatic preparation is narrower than explicitly requested, policy-bounded reads.
+export const includesInitialEvidencePath = (
+  relativePath: string,
+  scope: InitialEvidenceScope,
+): boolean => {
   if (
     !scope.pathPrefixes.some(
       (prefix) =>
@@ -130,8 +138,7 @@ export const includesInitialEvidencePath = (
     )
   )
     return false;
-  if (isProjectEvidenceTraversalExcluded(relativePath) || inExcludedDirectory(relativePath))
-    return false;
+  if (!mayHoldEvidencePath(relativePath)) return false;
   const basename = relativePath.toLowerCase().split("/").at(-1) ?? "";
   return (
     extensions.has(path.posix.extname(basename)) ||

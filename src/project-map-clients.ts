@@ -1,6 +1,6 @@
 import type { CodeIndexStore } from "./code-index-store";
 import { type GitRunner, type GitRunOptions, gitGrep } from "./git-runner";
-import { mapTestPath } from "./project-map-types";
+import { type MapRelation, mapTestPath } from "./project-map-types";
 
 // A route and the code that requests it are linked by a path string, which no compiler follows: a
 // frontend's fetch("/api/v1/items/" + id), a generated client's url: "/api/v1/items/{id}", a
@@ -212,6 +212,28 @@ export function mapRequestedRoutes(routes: Iterable<string>): (request: string) 
 }
 
 /**
+ * The relations of a version that register a route, each with the route's label: a decorator on
+ * its handler, a reference to a handler from the code registering it, or a call in a handler that
+ * is a function written in the registration.
+ */
+export function mapRouteRelations(
+  store: CodeIndexStore,
+  version: string,
+): Readonly<{ route: string; relation: MapRelation }>[] {
+  const found: { route: string; relation: MapRelation }[] = [];
+  for (const row of store.database
+    .prepare(
+      "SELECT relation_json FROM project_map_relations WHERE version_ref = ? AND (json_extract(relation_json, '$.route') IS NOT NULL OR json_extract(relation_json, '$.argument') LIKE '%/%')",
+    )
+    .all(version)) {
+    const relation = JSON.parse(String(row.relation_json)) as MapRelation;
+    const route = mapRegisteredRoute(relation);
+    if (route) found.push({ route, relation });
+  }
+  return found;
+}
+
+/**
  * The routes the map found registered, and the lines (path:line) registering them: those lines
  * define routes rather than request them.
  */
@@ -221,18 +243,7 @@ export function routeRegistrations(
 ): { routes: Set<string>; sites: Set<string> } {
   const routes = new Set<string>();
   const sites = new Set<string>();
-  for (const row of store.database
-    .prepare(
-      "SELECT relation_json FROM project_map_relations WHERE version_ref = ? AND (json_extract(relation_json, '$.route') IS NOT NULL OR json_extract(relation_json, '$.argument') LIKE '%/%')",
-    )
-    .all(version)) {
-    const relation = JSON.parse(String(row.relation_json)) as {
-      anchor: { path: string; startLine: number; endLine: number };
-      argument?: string;
-      route?: string;
-    };
-    const route = mapRegisteredRoute(relation);
-    if (!route) continue;
+  for (const { route, relation } of mapRouteRelations(store, version)) {
     routes.add(route);
     for (let line = relation.anchor.startLine; line <= relation.anchor.endLine; line++)
       sites.add(`${relation.anchor.path}:${line}`);

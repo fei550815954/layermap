@@ -17,10 +17,12 @@ import {
 import type { CodeIndexSource, CodeIndexVersion } from "./code-index-types";
 import { ProjectEvidenceError } from "./core";
 import { digestValue } from "./digest";
+import { ProjectEvidenceFileUniverse } from "./file-universe";
 import { GitRunner } from "./git-runner";
 import { ProjectMapAnalyzer } from "./project-map-analyzer";
 import { resolveMapBase } from "./project-map-change-diff";
 import { checkMapChanges, type MapChangesData, type MapCheckPhase } from "./project-map-changes";
+import { type MapProjectEntries, mapProjectEntries } from "./project-map-entries";
 import { loadMapImports, type MapProjectImports, mapProjectImports } from "./project-map-imports";
 import { GoMapAnalyzer } from "./project-map-language-go";
 import { JavaMapAnalyzer } from "./project-map-language-java";
@@ -35,6 +37,7 @@ import type {
   SwiftMapResources,
 } from "./project-map-process";
 import type { MapQueryOutputBudget } from "./project-map-query-page";
+import { ProjectMapReadSession } from "./project-map-read-session";
 import type { MapReferenceInput } from "./project-map-reference-types";
 import type { MapSearchViewPage } from "./project-map-search-view";
 import type { MapSearchInput } from "./project-map-types";
@@ -525,6 +528,23 @@ export class LayerMap {
     return this.using(async (hold) =>
       mapProjectImports(loadMapImports(this.store, await this.current(signal, hold))),
     );
+  }
+
+  /**
+   * The directory's entry points as it is now, by module: the routes the map found registered and
+   * mini-program pages, test files apart, with the files whose entry points the map cannot see.
+   */
+  entries(signal: AbortSignal): Promise<MapProjectEntries> {
+    return this.using(async (hold) => {
+      const version = await this.current(signal, hold);
+      const { files } = await new ProjectEvidenceFileUniverse().capture(this.project, signal);
+      const session = new ProjectMapReadSession(this.store, version, this.source, signal);
+      const entries = await mapProjectEntries(this.store, version, files, async (entry) =>
+        (await session.read(entry)).toString("utf8"),
+      );
+      await session.assertStable();
+      return entries;
+    });
   }
 
   /**

@@ -247,27 +247,65 @@ export function mapModules(directory: string, files: readonly string[]): Module[
     if (!next) break;
     modules = [...modules.filter((module) => module !== next.module), ...next.children];
   }
-  return modules.sort(
-    (left, right) =>
-      compareText(left.directory, right.directory) || Number(left.direct) - Number(right.direct),
-  );
+  return modules.sort(byDirectory);
+}
+
+const byDirectory = (left: Module, right: Module) =>
+  compareText(left.directory, right.directory) || Number(left.direct) - Number(right.direct);
+
+/** A module of the overview: a directory, or the files directly in one whose subdirectories are modules. */
+export type MapModule = Module;
+
+/**
+ * The modules of the overview of the whole project, over its code files outside the tests, and
+ * the module a path lies in: none for a test's, or for a file outside them all. With `crowded`, a
+ * module it names, given which paths the module holds, is split into its subdirectories, again and
+ * again: for a reader that takes a module at a time, past the overview's limit.
+ */
+export function mapProjectModuleList(
+  entries: readonly ProjectEvidenceRevisionFileEntryV1[],
+  crowded?: (holds: (path: string) => boolean) => boolean,
+): {
+  modules: readonly MapModule[];
+  moduleOf: (path: string) => MapModule | undefined;
+} {
+  const files = entries
+    .filter(
+      (entry) => entry.state === "TEXT" && mapCodePath(entry.path) && !mapTestPath(entry.path),
+    )
+    .map((entry) => entry.path);
+  let modules = mapModules(".", files);
+  for (;;) {
+    const split = crowded
+      ? modules
+          .map((module) => ({
+            module,
+            children: childModules(module, files).map((child) => compressModule(child, files)),
+          }))
+          .find(
+            ({ module, children }) =>
+              children.length > 1 && crowded((path) => inModule(path, module)),
+          )
+      : undefined;
+    if (!split) break;
+    modules = [...modules.filter((module) => module !== split.module), ...split.children].sort(
+      byDirectory,
+    );
+  }
+  return {
+    modules,
+    moduleOf: (path) =>
+      mapTestPath(path) ? undefined : modules.find((candidate) => inModule(path, candidate)),
+  };
 }
 
 /** The module a code file belongs to in the overview of the whole project, by its label; tests have none. */
 export function mapProjectModules(
   entries: readonly ProjectEvidenceRevisionFileEntryV1[],
 ): (path: string) => string | undefined {
-  const modules = mapModules(
-    ".",
-    entries
-      .filter(
-        (entry) => entry.state === "TEXT" && mapCodePath(entry.path) && !mapTestPath(entry.path),
-      )
-      .map((entry) => entry.path),
-  );
+  const { moduleOf } = mapProjectModuleList(entries);
   return (path) => {
-    if (mapTestPath(path)) return undefined;
-    const module = modules.find((candidate) => inModule(path, candidate));
+    const module = moduleOf(path);
     return module && moduleLabel(module);
   };
 }

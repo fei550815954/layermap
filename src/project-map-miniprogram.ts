@@ -267,6 +267,33 @@ export function parseMiniprogramTemplate(text: string): Template {
   return { bindings, tags };
 }
 
+/**
+ * The pages an app.json registers, each by its route from the mini-program's root as the app names
+ * it: "pages/home/home", and a subpackage's under its root, "shop/pages/cart". None for an app.json
+ * that is not a mini-program's; undefined for one that does not parse.
+ */
+export function miniprogramPages(text: string): string[] | undefined {
+  let app: unknown;
+  try {
+    app = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!app || typeof app !== "object") return [];
+  const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  const { pages, subPackages, subpackages } = app as Record<string, unknown>;
+  const routes = strings(pages);
+  for (const subpackage of [subPackages, subpackages].flatMap((value) =>
+    Array.isArray(value) ? value : [],
+  )) {
+    const { root, pages: own } = (subpackage ?? {}) as Record<string, unknown>;
+    if (typeof root === "string")
+      for (const page of strings(own)) routes.push(path.posix.join(root, page));
+  }
+  return [...new Set(routes.map((route) => path.posix.normalize(route).replace(/^\/+/u, "")))];
+}
+
 const usingComponents = (text: string | undefined): Record<string, string> => {
   if (!text) return {};
   try {
