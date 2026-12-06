@@ -270,6 +270,95 @@ def save_order():
   );
 });
 
+test("Python routes join the prefixes of the routers including theirs in other modules", async () => {
+  // FastAPI is not installed: the includes are read from the code alone.
+  const { root } = await project({
+    "app/core/config.py": `class Settings:
+    API_V1_STR: str = "/api/v1"
+
+
+settings = Settings()
+`,
+    "app/api/routes/items.py": `from fastapi import APIRouter
+
+router = APIRouter(prefix="/items", tags=["items"])
+
+
+@router.get("/{item_id}")
+def read_item(item_id: int):
+    return item_id
+`,
+    "app/api/routes/login.py": `from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.post("/login/access-token")
+def login():
+    return 1
+`,
+    "app/api/main.py": `from fastapi import APIRouter
+
+from app.api.routes import items, login
+
+api_router = APIRouter()
+api_router.include_router(login.router)
+api_router.include_router(items.router)
+`,
+    "app/orders.py": `from fastapi import APIRouter
+
+router = APIRouter(prefix="/orders")
+
+
+@router.get("/{order_id}")
+def get_order(order_id: int):
+    return order_id
+`,
+    "app/shared.py": `from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/health")
+def health():
+    return 1
+`,
+    "app/main.py": `from fastapi import FastAPI
+
+from app import shared
+from app.api.main import api_router
+from app.core.config import settings
+from app.orders import router as orders_router
+
+app = FastAPI()
+app.include_router(api_router, prefix=settings.API_V1_STR)
+app.include_router(orders_router, prefix="/shop")
+app.include_router(shared.router, prefix="/a")
+app.include_router(shared.router, prefix="/b")
+`,
+    // A test including a router elsewhere does not make its prefix uncertain.
+    "tests/test_orders.py": `from fastapi import FastAPI
+
+from app.orders import router
+
+FastAPI().include_router(router, prefix="/elsewhere")
+`,
+  });
+  const map = await openMap(root);
+  try {
+    const { entries } = await map.entries(signal());
+    assert.deepEqual(entries.map((entry) => `${entry.id} ${entry.name}`).sort(), [
+      "GET /api/v1/items/{item_id} read_item",
+      // Included under two paths: which one a route has is not known.
+      "GET /health health",
+      "GET /shop/orders/{order_id} get_order",
+      "POST /api/v1/login/access-token login",
+    ]);
+  } finally {
+    await map.close();
+  }
+});
+
 test("Java routes join the class mapping and name their methods", {
   skip: !process.env.LAYERMAP_JAVA_HOME && !process.env.JAVA_HOME,
 }, async () => {
