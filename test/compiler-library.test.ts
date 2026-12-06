@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { cacheDirectory, resolveAnalyzers } from "../src/agent/environment";
@@ -142,3 +142,48 @@ test("a missing standard library is not taken for a package not installed", asyn
   assert.match(overview.text, NO_LIBRARY);
   assert.doesNotMatch(overview.text, NOT_INSTALLED);
 });
+
+// Python's standard library comes as stubs LayerMap ships, so a Python map never goes without
+// them: a dataclass is only a class to an analysis without dataclasses.
+const DATACLASS = {
+  "app/models.py":
+    "from dataclasses import dataclass\n\n\n@dataclass\nclass Point:\n    x: int = 0\n",
+};
+const withStubs = async (compilerPath: string): Promise<LayerMapAnalyzers> => {
+  const resources = await analyzers();
+  return { ...resources, python: { ...resources.python, compilerPath } };
+};
+async function pythonMap(resources: LayerMapAnalyzers) {
+  const { root } = await project(DATACLASS);
+  const map = await LayerMap.open({
+    project: root,
+    cacheDirectory: path.join(await sandbox(), "cache"),
+    analyzers: resources,
+  });
+  try {
+    return await map.explore({ path: "." }, signal());
+  } finally {
+    await map.close();
+  }
+}
+const UNAVAILABLE = { code: "PROJECT_MAP_STANDARD_LIBRARY_UNAVAILABLE" };
+
+test("a Python map is not made without the standard library stubs", async () => {
+  const stubs = path.join(await sandbox(), "typeshed");
+  await mkdir(path.join(stubs, "stdlib"), { recursive: true });
+  await assert.rejects(pythonMap(await withStubs(stubs)), UNAVAILABLE);
+});
+
+// A stub the analysis cannot read, as a damaged copy or a failing disk leaves it, is not taken
+// for one that does not exist. Permissions do not stop root, nor work so on Windows.
+const permissions = { skip: process.platform === "win32" || process.getuid?.() === 0 };
+test(
+  "a Python map is not made when a standard library stub it reads cannot be read",
+  permissions,
+  async () => {
+    const stubs = path.join(await sandbox(), "typeshed");
+    await cp((await analyzers()).python.compilerPath, stubs, { recursive: true });
+    await chmod(path.join(stubs, "stdlib", "dataclasses.pyi"), 0o000);
+    await assert.rejects(pythonMap(await withStubs(stubs)), UNAVAILABLE);
+  },
+);

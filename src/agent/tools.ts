@@ -76,6 +76,8 @@ const HINTS: Readonly<Record<string, string>> = {
   LAYERMAP_BASE_INVALID: "base names a commit, branch or tag, such as HEAD or main.",
   LAYERMAP_DIFF_TOO_LARGE:
     "The diff against base is too large for one check. Compare with a closer base, or check the change in parts.",
+  PROJECT_MAP_STANDARD_LIBRARY_UNAVAILABLE:
+    "The Python standard library stubs LayerMap ships with could not be read, and Python is not mapped without them. Call again; if it keeps failing, reinstall LayerMap, or in a checkout delete the analyzers directory in its cache so they are built again.",
   LAYERMAP_NOT_A_GIT_REPOSITORY:
     "LayerMap maps Git repositories. Run it in one, or name one with --project.",
   LAYERMAP_DATABASE_NEWER:

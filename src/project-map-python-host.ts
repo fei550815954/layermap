@@ -24,6 +24,12 @@ const filePath = (uri: Uri) => uri.getFilePath().replaceAll("\\", "/");
 const missing = (path: string): never => {
   throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
 };
+// A bundled standard library stub that cannot be read: the stubs are damaged or the disk failed.
+// Pyright would take it for one that does not exist and analyze on without what it declares.
+const unavailable = (cause: NodeJS.ErrnoException | undefined) =>
+  Object.assign(new Error("PROJECT_MAP_STANDARD_LIBRARY_UNAVAILABLE"), { code: cause?.code });
+// The errors saying a path is not there, as Pyright looks for modules where they may not be.
+const ABSENT = new Set(["ENOENT", "ENOTDIR"]);
 const readOnly = (): never => {
   throw Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" });
 };
@@ -39,6 +45,8 @@ const entryStat = (file: boolean, size: number) =>
 
 class SourceFileSystem {
   private readonly directories = new Map<string, Map<string, boolean>>();
+  /** The first failure to read the standard library stubs, other than one not being there. */
+  unread?: NodeJS.ErrnoException;
 
   constructor(
     private readonly files: ReadonlyMap<string, string>,
@@ -59,6 +67,17 @@ class SourceFileSystem {
     }
   }
 
+  // A read of the stubs on disk, a failure other than what it reads not being there kept.
+  private onDisk<T>(read: () => T): T {
+    try {
+      return read();
+    } catch (error) {
+      const failure = error as NodeJS.ErrnoException;
+      if (!ABSENT.has(failure.code ?? "")) this.unread ??= failure;
+      throw error;
+    }
+  }
+
   // A path inside the mounted typeshed, as it lies on disk.
   private disk(path: string) {
     return path === TYPESHED || path.startsWith(`${TYPESHED}/`)
@@ -69,13 +88,18 @@ class SourceFileSystem {
   existsSync(uri: Uri) {
     const path = filePath(uri);
     const disk = this.disk(path);
-    return disk ? nodeFs.existsSync(disk) : this.files.has(path) || this.directories.has(path);
+    if (!disk) return this.files.has(path) || this.directories.has(path);
+    try {
+      return this.onDisk(() => nodeFs.statSync(disk, { throwIfNoEntry: false }) !== undefined);
+    } catch {
+      return false;
+    }
   }
   chdir() {}
   readdirEntriesSync(uri: Uri) {
     const path = filePath(uri);
     const disk = this.disk(path);
-    if (disk) return nodeFs.readdirSync(disk, { withFileTypes: true });
+    if (disk) return this.onDisk(() => nodeFs.readdirSync(disk, { withFileTypes: true }));
     return [...(this.directories.get(path) ?? missing(path))].map(([name, file]) => ({
       name,
       isFile: () => file,
@@ -89,13 +113,15 @@ class SourceFileSystem {
   readFileSync(uri: Uri, encoding?: BufferEncoding | null) {
     const path = filePath(uri);
     const disk = this.disk(path);
-    const text = disk ? nodeFs.readFileSync(disk, "utf8") : (this.files.get(path) ?? missing(path));
+    const text = disk
+      ? this.onDisk(() => nodeFs.readFileSync(disk, "utf8"))
+      : (this.files.get(path) ?? missing(path));
     return encoding ? text : Buffer.from(text);
   }
   statSync(uri: Uri) {
     const path = filePath(uri);
     const disk = this.disk(path);
-    if (disk) return nodeFs.statSync(disk);
+    if (disk) return this.onDisk(() => nodeFs.statSync(disk));
     const text = this.files.get(path);
     if (text !== undefined) return entryStat(true, text.length);
     return this.directories.has(path) ? entryStat(false, 0) : missing(path);
@@ -263,6 +289,11 @@ export type PythonProgram = Readonly<{
   uriOf(path: string): Uri;
   // The project-relative path of a tracked source, or undefined for anything else.
   pathOf(uri: Uri): string | undefined;
+  /**
+   * Throws when a standard library stub could not be read during the analysis: what it gives
+   * would lack what the stub declares.
+   */
+  checkStandardLibrary(): void;
   dispose(): void;
 }>;
 
@@ -270,6 +301,13 @@ export type PythonProgram = Readonly<{
 export function openPythonProgram(input: PythonProgramInput): PythonProgram {
   const files = new Map<string, string>();
   for (const [path, text] of Object.entries(input.files)) files.set(`${PROJECT}/${path}`, text);
+  // The stubs every program reads, which an analysis without would read as if nothing existed.
+  for (const name of ["VERSIONS", "builtins.pyi"])
+    try {
+      nodeFs.accessSync(`${input.typeshed}/stdlib/${name}`, nodeFs.constants.R_OK);
+    } catch (error) {
+      throw unavailable(error as NodeJS.ErrnoException);
+    }
   const fileSystem = new SourceFileSystem(files, input.typeshed);
   const services = createServiceProvider(fileSystem, new NullConsole(), detector);
   const root = input.root ? `${PROJECT}/${input.root}` : PROJECT;
@@ -302,6 +340,9 @@ export function openPythonProgram(input: PythonProgramInput): PythonProgram {
     paths,
     uriOf: (path) => uris.get(path) ?? missing(path),
     pathOf: (uri) => tracked.get(uri.key),
+    checkStandardLibrary() {
+      if (fileSystem.unread) throw unavailable(fileSystem.unread);
+    },
     dispose() {
       program.dispose();
       services.dispose();

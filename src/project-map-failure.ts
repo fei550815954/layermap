@@ -93,6 +93,8 @@ export const MapWorkerFailureSchema = z
       "PROJECT_MAP_LOCATION_OUTSIDE_INPUT",
       "PROJECT_MAP_REFERENCE_TARGET_UNAVAILABLE",
       "PROJECT_MAP_REFERENCE_CURSOR_INVALID",
+      // The Python analyzer's bundled standard library stubs could not be read.
+      "PROJECT_MAP_STANDARD_LIBRARY_UNAVAILABLE",
     ]),
     diagnostic: MapParserDiagnosticSchema,
   })
