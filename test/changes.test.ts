@@ -1432,7 +1432,7 @@ test("given test files, the check names the changed code none of them runs and t
   assert.match(handler, /^ {2}src\/funds\.ts: FundsService\.listReceivables m14-16$/mu);
 });
 
-test("a given Python test naming a stretch of a route's path runs the route, as it is related to it", async () => {
+test("a given Python test naming a route's path runs the route, as it is related to it", async () => {
   const { root, write } = await project({
     "app/__init__.py": "",
     "app/service.py": "def read_item(item_id):\n    return item_id\n",
@@ -1508,7 +1508,7 @@ test("a changed registration is named by the whole route it registers, by a call
   }
 });
 
-test("routes sharing the stretch of path a test names are each run by it", async () => {
+test("routes sharing the path a test names, by their methods, are each run by it", async () => {
   const { root, write } = await project({
     "app/__init__.py": "",
     "app/service.py": "def read_item(item_id):\n    return item_id\n",
@@ -1546,14 +1546,14 @@ def test_item():
     const data = JSON.parse(
       (await map.checkChanges({ format: "json", tests: ["tests/test_items.py"] }, signal())).text,
     ) as MapChangesData;
-    // Both routes' path has the stretch /items, which the test names.
+    // Both routes serve the path the test names; its method is not read.
     assert.deepEqual(data.untested?.routes, ["DELETE /items/{item_id}", "GET /items/{item_id}"]);
   } finally {
     await map.close();
   }
 });
 
-test("a Go test naming a route's whole path requests it, so the trace does not climb on to the app's other tests", async () => {
+test("a Go test naming a route's path requests it, so the trace does not climb on to the app's other tests", async () => {
   const goTest = (name: string, path: string) => `package web
 
 import (
@@ -1613,14 +1613,86 @@ func NewServer() *Router {
     const data = JSON.parse(
       (await map.checkChanges({ format: "json" }, signal())).text,
     ) as MapChangesData;
-    // The map does not read a Go test's requests: its text naming the route's whole path says it
+    // The map does not read a Go test's requests: its text naming the route's path says it
     // requests the route. The health test calls NewServer too, which only climbing on to every
     // test of the app, as for a route no test is found to request, would select it for.
     assert.deepEqual(
       data.tests.filter((item) => item.rank < 4).map((item) => [item.path, item.why]),
-      [["web/items_test.go", 'mentions "GET /items"']],
+      [["web/items_test.go", 'requests "GET /items"']],
       JSON.stringify(data.tests),
     );
+  } finally {
+    await map.close();
+  }
+});
+
+test("a Python test requests a route by its path after the prefix it writes as a setting, not by a part of another path", async () => {
+  const router = (prefix: string, route: string, handler: string) => `from fastapi import APIRouter
+from app.service import read_user
+
+router = APIRouter(prefix="${prefix}")
+
+
+@router.${route}
+def ${handler}(user_id: int = 0):
+    return read_user(user_id)
+`;
+  const pyTest = (name: string, request: string) => `from fastapi.testclient import TestClient
+from app.config import settings
+from app.main import app
+
+client = TestClient(app)
+
+
+def test_${name}():
+    assert client.${request}.status_code == 200
+`;
+  const { root, write } = await project({
+    "app/__init__.py": "",
+    "app/config.py":
+      'class Settings:\n    API_V1_STR: str = "/api/v1"\n\n\nsettings = Settings()\n',
+    "app/service.py": "def read_user(user_id):\n    return user_id\n",
+    "app/users.py": router("/users", 'get("/{user_id}")', "get_user"),
+    "app/private.py": router("/private", 'post("/users/")', "create_user"),
+    "app/main.py": `from fastapi import FastAPI
+from app import private, users
+from app.config import settings
+
+app = FastAPI()
+app.include_router(users.router, prefix=settings.API_V1_STR)
+app.include_router(private.router, prefix=settings.API_V1_STR)
+`,
+    "tests/__init__.py": "",
+    "tests/test_reads.py": pyTest("reads", 'get(f"{settings.API_V1_STR}/users/1")'),
+    "tests/test_signup.py": pyTest(
+      "signup",
+      'post(f"{settings.API_V1_STR}/private/users/", json={})',
+    ),
+    // The frontend's own page, which the API's requests are not.
+    "e2e/users.spec.ts": 'export const page = "/users/1";\n',
+  });
+  await run("git", ["add", "-A"], { cwd: root });
+  await commit(root);
+  await write(
+    "app/users.py",
+    router("/users", 'get("/{user_id}")', "get_user").replace(
+      "return read_user(user_id)",
+      "return read_user(user_id + 1)",
+    ),
+  );
+  const map = await openMap(root);
+  try {
+    const data = JSON.parse(
+      (await map.checkChanges({ format: "json" }, signal())).text,
+    ) as MapChangesData;
+    // /users/ in the other test's path is a part of another route's, and the page's path, without
+    // the prefix the API's requests have, is not a request of it.
+    assert.deepEqual(
+      data.tests.filter((item) => item.rank < 4).map((item) => [item.path, item.why]),
+      [["tests/test_reads.py", 'requests "GET /api/v1/users/{user_id}"']],
+      JSON.stringify(data.tests),
+    );
+    assert.ok(!data.tests.some((item) => item.path === "e2e/users.spec.ts"));
   } finally {
     await map.close();
   }

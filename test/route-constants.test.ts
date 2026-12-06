@@ -105,8 +105,8 @@ export function requestHidden(app: App) {
   return app.inject({ method: "GET", url: \`${$}{API}/hidden\` });
 }
 `,
-  // A test naming only a stretch of a route's path, not requesting it.
-  "test/mention.test.ts": `export const ORDERS_DOC = "the orders are under /api/v1/orders";
+  // A test naming a route's path, not requesting it.
+  "test/mention.test.ts": `export const ORDER = "/api/v1/orders/7";
 `,
   "test/health.test.ts": `import { buildApp } from "../src/build";
 
@@ -221,7 +221,7 @@ test("a route a test helper requests is requested by the tests calling the helpe
   assert.deepEqual(selected["test/history.test.ts"]?.names, ["readsTheHistory"]);
 });
 
-test("a test naming only a stretch of a route's path does not stand for the tests requesting it", async () => {
+test("a test naming a route's path without requesting it does not stand for the tests requesting it", async () => {
   const data = await check(await changed("src/service.ts", "return 5;", "return 50;"));
   const selected = tests(data);
   assert.deepEqual(
@@ -671,9 +671,9 @@ test("requests are read however a test sends them, by the method they may have",
     "test/untyped-value.test.ts": 3,
     "test/visit.test.ts": 2,
   });
-  // Neither GETs to the orders' path: one may send any method, the other names its own.
+  // Neither GETs to the orders' path: one may send any method, the other names its own. The
+  // path of one order, which a test names, is not the orders'.
   assert.deepEqual(await ranks("src/service.ts", "return 6;", "return 60;"), {
-    "test/mention.test.ts": 3.5,
     "test/request-object.test.ts": 3,
     "test/spread.test.ts": 2,
   });

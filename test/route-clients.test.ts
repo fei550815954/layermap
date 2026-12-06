@@ -4,7 +4,6 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { GitCommandOutputLimitError } from "../src/git-runner";
 import { git } from "../src/project-map-change-diff";
-import { mapRouteLiteral } from "../src/project-map-clients";
 import { openMap, project, signal } from "./support";
 
 const run = promisify(execFile);
@@ -130,11 +129,18 @@ test("a renamed route names the code still requesting its old path", async () =>
   );
 });
 
-test("a route's literal is its longest stretch without parameters, however a router writes them", () => {
-  assert.equal(mapRouteLiteral("GET /funds/items/{id}/read"), "/funds/items");
-  assert.equal(mapRouteLiteral("/static/**"), "/static");
-  assert.equal(mapRouteLiteral("GET /users/[id]/orders/history"), "/orders/history");
-  assert.equal(mapRouteLiteral("PUT /feeds/:id/read"), "/feeds");
-  // A path with no parameter is whole, as written.
-  assert.equal(mapRouteLiteral("GET /static/"), "/static/");
+test("code requesting a route after a placeholder for its base URL requests the API, as a Python f-string writes it", async () => {
+  const text = await checkAfter(
+    {
+      ...FILES,
+      "web/client.py":
+        'import requests\n\n\ndef mark_read(base, feed_id):\n    return requests.put(f"{base}/feeds/{feed_id}/read")\n',
+    },
+    { "server/routes.ts": routes("/feeds/:id/read", "id + 1") },
+  );
+  // Beside code spelling out the mount prefix, it is not taken for a page of the frontend's own.
+  assert.match(
+    section(text),
+    /^ {2}"PUT \/feeds\/:id\/read" ← web\/api\.ts:1, web\/client\.py:5$/mu,
+  );
 });

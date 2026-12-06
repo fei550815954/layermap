@@ -21,8 +21,8 @@ import { type MapViewGraph, mapInnermost, mapIsModule } from "./project-map-view
 
 export const CALLER_KINDS = new Set<MapRelation["kind"]>(["CALLS", "REFERENCES"]);
 /**
- * The rank of a test related by weak evidence alone: a stretch of a route's path in its text, a
- * member name on a receiver of unknown type, a support file's directory.
+ * The rank of a test related by weak evidence alone: a route's path in its text that is not read
+ * as its request, a member name on a receiver of unknown type, a support file's directory.
  */
 export const WEAK_TEST_RANK = 3.5;
 /** The relations whose source names their target, which removing the target breaks. */
@@ -137,9 +137,10 @@ export class Tracer {
    */
   readonly mayRequest = new Map<string, Set<string>>();
   /**
-   * The test files whose requests the map does not read, their language's, naming a stretch of
-   * each route's path: as far as their text tells, they request it. Unlike a request found, a
-   * mention does not hold the route; the trace still climbs on to the app's tests.
+   * The test files whose requests the map does not read, their language's, naming a path that
+   * each route shares with others of other methods: as far as their text tells, they may request
+   * it. Unlike a request found, a mention does not hold the route; the trace still climbs on to
+   * the app's tests.
    */
   readonly mentions = new Map<string, Set<string>>();
   /**
@@ -768,7 +769,7 @@ export class Tracer {
     into.set(route, (into.get(route) ?? new Set()).add(file));
   }
 
-  /** A test file whose requests the map does not read naming a stretch of a route's path. */
+  /** A test file whose requests the map does not read naming a path a route shares with others. */
   mentioner(route: string, file: string) {
     this.mentions.set(route, (this.mentions.get(route) ?? new Set()).add(file));
   }

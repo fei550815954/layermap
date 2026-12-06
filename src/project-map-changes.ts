@@ -409,8 +409,8 @@ const entryOrder = (left: MapChangeEntry, right: MapChangeEntry) =>
 // traced apart, so they are found exactly as the affected entry points are. Whether a test runs a
 // declaration is judged as the related tests are found: by its calls, and by the routes it is
 // found to request, not by the code registering a route the trace held, which runs the route only
-// for the tests requesting it. Where the map does not read a test's requests, its text naming a
-// stretch of a route's path is what says it requests the route, as it relates the test.
+// for the tests requesting it. Where the map does not read a test's requests, the paths its text
+// names are what say it requests the route, as they relate the test.
 async function untestedChanges(
   graph: MapViewGraph,
   tracer: Tracer,
